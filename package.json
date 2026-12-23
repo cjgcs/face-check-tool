@@ -1,6 +1,6 @@
 {
   "name": "face-check-tool",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "刷脸门禁数据清洗与核查工具 — 纯本地离线处理大华等门禁 Excel 数据，按人拆分工作表并生成 Word 核查报告",
   "type": "module",
