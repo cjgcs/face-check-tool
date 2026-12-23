@@ -9,6 +9,7 @@ import type {
   CheckReport,
   DateMissingSummary,
   DayCheckDetail,
+  MonthCheckDetail,
   ParsedDataset,
   PersonCheckResult,
   RawRecord,
@@ -74,6 +75,34 @@ function groupDatesByWeek(dates: string[]): { weekLabel: string; startDate: stri
   return buckets;
 }
 
+/**
+ * 将日期列表按自然月（YYYY-MM）分组
+ */
+function groupDatesByMonth(dates: string[]): { monthKey: string; dates: string[] }[] {
+  const map = new Map<string, string[]>();
+  for (const d of dates) {
+    const mk = d.slice(0, 7);
+    if (!map.has(mk)) map.set(mk, []);
+    map.get(mk)!.push(d);
+  }
+  return Array.from(map.entries()).map(([monthKey, list]) => ({ monthKey, dates: list }));
+}
+
+export function normalizeMonthlyParams(options: Pick<CheckOptions, 'minMonthlyDays' | 'monthlyDayStart' | 'monthlyDayEnd'>): {
+  minMonthlyDays: number;
+  monthlyDayStart: number;
+  monthlyDayEnd: number;
+} {
+  const start = Math.max(1, Math.min(31, Math.floor(options.monthlyDayStart ?? 1)));
+  const end = Math.max(start, Math.min(31, Math.floor(options.monthlyDayEnd ?? 31)));
+  const minDays = Math.max(1, Math.min(31, Math.floor(options.minMonthlyDays ?? 15)));
+  return {
+    minMonthlyDays: minDays,
+    monthlyDayStart: start,
+    monthlyDayEnd: end,
+  };
+}
+
 export function parseExtraNames(rawText: string): string[] {
   return Array.from(
     new Set(
@@ -90,6 +119,7 @@ export function runComplianceCheck(dataset: ParsedDataset, options: CheckOptions
   const customExcludedSet = new Set(options.customExcludedDates);
   const customIncludedSet = new Set(options.customIncludedDates);
 
+  const monthlyParams = normalizeMonthlyParams(options);
   const evaluatedDays = allDates.map((dateStr) =>
     evaluateDateRequirement(
       dateStr,
@@ -97,6 +127,9 @@ export function runComplianceCheck(dataset: ParsedDataset, options: CheckOptions
       options.useCnHolidays,
       customExcludedSet,
       customIncludedSet,
+      options.mode === 'monthly'
+        ? { startDay: monthlyParams.monthlyDayStart, endDay: monthlyParams.monthlyDayEnd }
+        : undefined,
     ),
   );
 
@@ -235,6 +268,7 @@ export function runComplianceCheck(dataset: ParsedDataset, options: CheckOptions
   // 4. 逐人核查
   const minDaily = Math.max(1, options.minDailyCount);
   const weekBuckets = options.mode === 'weekly' ? groupDatesByWeek(allDates) : [];
+  const monthBuckets = options.mode === 'monthly' ? groupDatesByMonth(allDates) : [];
 
   const personResults: PersonCheckResult[] = [];
   const missingByDate = new Map<string, { displayName: string; department: string; reason: string }[]>();
@@ -299,7 +333,7 @@ export function runComplianceCheck(dataset: ParsedDataset, options: CheckOptions
         } else {
           missingDates.push(dateStr);
           missingDetails.push({ date: dateStr, reason: reason || '未达标' });
-          if (options.mode !== 'weekly') {
+          if (options.mode !== 'weekly' && options.mode !== 'monthly') {
             missingByDate.get(dateStr)?.push({
               displayName: target.displayName,
               department: target.department || '-',
@@ -334,21 +368,53 @@ export function runComplianceCheck(dataset: ParsedDataset, options: CheckOptions
       }
     }
 
+    // 每月指定日范围模式独立核查
+    const monthDetails: MonthCheckDetail[] = [];
+    const failedMonths: MonthCheckDetail[] = [];
+
+    if (options.mode === 'monthly') {
+      for (const mb of monthBuckets) {
+        const monthReqDates = mb.dates.filter((d) => requiredDateSet.has(d));
+        if (monthReqDates.length === 0) continue;
+        const activeDays = monthReqDates.filter((d) => dayMap[d]?.passed).length;
+        const targetDays = Math.min(monthlyParams.minMonthlyDays, monthReqDates.length);
+        const passed = activeDays >= targetDays;
+        const item: MonthCheckDetail = {
+          monthKey: mb.monthKey,
+          monthLabel: `${mb.monthKey}（${monthlyParams.monthlyDayStart}日-${monthlyParams.monthlyDayEnd}日）`,
+          dayStart: monthlyParams.monthlyDayStart,
+          dayEnd: monthlyParams.monthlyDayEnd,
+          activeDays,
+          requiredDays: targetDays,
+          availableDays: monthReqDates.length,
+          passed,
+        };
+        monthDetails.push(item);
+        if (!passed) failedMonths.push(item);
+      }
+    }
+
     const requiredDaysCount = requiredDates.length;
     const missingDaysCount = missingDates.length;
     const isCompliant =
       options.mode === 'weekly'
         ? failedWeeks.length === 0
-        : missingDaysCount === 0;
+        : options.mode === 'monthly'
+          ? failedMonths.length === 0
+          : missingDaysCount === 0;
 
     const complianceRate =
       options.mode === 'weekly'
         ? weekDetails.length === 0
           ? 100
           : Math.round(((weekDetails.length - failedWeeks.length) / weekDetails.length) * 1000) / 10
-        : requiredDaysCount === 0
-          ? 100
-          : Math.round((passedDaysCount / requiredDaysCount) * 1000) / 10;
+        : options.mode === 'monthly'
+          ? monthDetails.length === 0
+            ? 100
+            : Math.round(((monthDetails.length - failedMonths.length) / monthDetails.length) * 1000) / 10
+          : requiredDaysCount === 0
+            ? 100
+            : Math.round((passedDaysCount / requiredDaysCount) * 1000) / 10;
 
     personResults.push({
       key: target.key,
@@ -365,6 +431,8 @@ export function runComplianceCheck(dataset: ParsedDataset, options: CheckOptions
       missingDetails,
       weekDetails,
       failedWeeks,
+      monthDetails,
+      failedMonths,
       isCompliant,
       complianceRate,
       dayMap,
@@ -441,8 +509,15 @@ export function describeRuleSummary(options: CheckOptions): string {
     parts.push(
       `每天至少刷脸 ${options.minDailyCount} 次（排除法定节假日，周末正常检查）`,
     );
-  } else {
+  } else if (options.mode === 'weekly') {
     parts.push(`每周至少有 ${options.minWeeklyDays} 天达标（达标日至少刷脸 ${options.minDailyCount} 次）`);
+  } else {
+    const mp = normalizeMonthlyParams(options);
+    parts.push(
+      `每月 ${mp.monthlyDayStart}日–${mp.monthlyDayEnd}日 范围内至少达标 ${mp.minMonthlyDays} 天（达标日至少刷脸 ${options.minDailyCount} 次${
+        options.useCnHolidays ? '，排除法定节假日' : ''
+      }）`,
+    );
   }
 
   if (options.eventTypeFilter === 'in') parts.push('仅计进门记录');

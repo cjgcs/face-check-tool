@@ -206,10 +206,11 @@ export interface EvaluatedDayStatus {
 
 export function evaluateDateRequirement(
   dateStr: string,
-  mode: 'daily' | 'workdays' | 'exclude_holidays' | 'weekly',
+  mode: 'daily' | 'workdays' | 'exclude_holidays' | 'weekly' | 'monthly',
   useCnHolidays: boolean,
   customExcludedSet: Set<string>,
   customIncludedSet: Set<string>,
+  monthlyRange?: { startDay: number; endDay: number },
 ): EvaluatedDayStatus {
   const dt = parseDateStr(dateStr);
   const dow = dt.getDay();
@@ -237,6 +238,39 @@ export function evaluateDateRequirement(
       holidayEntry,
       required: true,
       override: 'included',
+    };
+  }
+
+  if (mode === 'monthly') {
+    const startDay = Math.max(1, Math.min(31, monthlyRange?.startDay ?? 1));
+    const endDay = Math.max(startDay, Math.min(31, monthlyRange?.endDay ?? 31));
+    const dom = dt.getDate();
+    if (dom < startDay || dom > endDay) {
+      return {
+        date: dateStr,
+        weekdayLabel,
+        isWeekend,
+        holidayEntry,
+        required: false,
+        excludeReason: `不在每月检查日范围（${startDay}–${endDay}日）`,
+      };
+    }
+    if (useCnHolidays && holidayEntry?.type === 'holiday') {
+      return {
+        date: dateStr,
+        weekdayLabel,
+        isWeekend,
+        holidayEntry,
+        required: false,
+        excludeReason: `法定节假日（${holidayEntry.name}）`,
+      };
+    }
+    return {
+      date: dateStr,
+      weekdayLabel,
+      isWeekend,
+      holidayEntry,
+      required: true,
     };
   }
 

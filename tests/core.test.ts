@@ -2,12 +2,28 @@ import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 import {
+  describeRuleSummary,
   filterChannelsByQuery,
   mergeSelectedChannels,
   runComplianceCheck,
 } from '../src/core/checker';
 import { buildSplitWorkbook } from '../src/core/excelExporter';
 import { groupRecordsByPerson, parseWorkbookInputs } from '../src/core/parser';
+import {
+  __resetRuleStorageForTest,
+  addSavedRule,
+  applyRuleConfigToOptions,
+  clearRuleHistory,
+  createDefaultRuleConfig,
+  deleteSavedRule,
+  duplicateSavedRule,
+  exportRulesToJson,
+  importRulesFromJson,
+  loadRuleHistory,
+  loadSavedRules,
+  recordRuleHistory,
+  updateSavedRule,
+} from '../src/core/ruleStorage';
 import { buildPlainTextNotice, buildWordReport } from '../src/core/wordExporter';
 import type { CheckOptions, ReportMeta } from '../src/types';
 
@@ -248,5 +264,145 @@ describe('核心门禁数据清洗、拆分与核查引擎', () => {
     expect(shao.passedDaysCount).toBe(2); // 12-22(南门) 与 12-23(西门) 均被保留
     const zhang = report.personResults.find((p) => p.displayName === '张恒')!;
     expect(zhang.passedDaysCount).toBe(0); // 张恒仅在北门/施工/接待中心刷脸，已被通道过滤排除
+  });
+
+  it('功能 2：每月指定日范围规则能按日号过滤并正确核算月度达标与 Word 报告', async () => {
+    const dataset = parseWorkbookInputs([
+      { name: '同步大华门禁机.xlsx', buffer: createDahuaSampleBuffer() },
+    ]);
+
+    // 仅统计每月 22日–23日 范围内，每月至少达标 2 天
+    const report = runComplianceCheck(dataset, {
+      startDate: '2026-12-21',
+      endDate: '2026-12-23',
+      mode: 'monthly',
+      minDailyCount: 1,
+      minWeeklyDays: 5,
+      minMonthlyDays: 2,
+      monthlyDayStart: 22,
+      monthlyDayEnd: 23,
+      useCnHolidays: true,
+      customExcludedDates: [],
+      customIncludedDates: [],
+      excludeFailed: true,
+      dedupSeconds: 30,
+      eventTypeFilter: 'all',
+      selectedChannels: [],
+      timeWindowEnabled: false,
+      timeWindowStart: '06:00',
+      timeWindowEnd: '22:00',
+      excludedPersonKeys: [],
+      extraPersonNames: [],
+    });
+
+    // 12-21 不在每月 22–23 日范围内，应自动排除
+    expect(report.requiredDates).toEqual(['2026-12-22', '2026-12-23']);
+    expect(report.excludedDates.map((d) => d.date)).toEqual(['2026-12-21']);
+
+    const shao = report.personResults.find((p) => p.displayName === '邵广阳')!;
+    expect(shao.isCompliant).toBe(true); // 12-22、12-23 均达标，共 2 天满足要求
+    expect(shao.monthDetails[0].activeDays).toBe(2);
+
+    const wang1 = report.personResults.find((p) => p.displayName === '王强_SM001')!;
+    expect(wang1.isCompliant).toBe(false); // 仅 12-21 刷脸，不在 22-23 日范围内，0 天达标
+    expect(wang1.failedMonths.length).toBe(1);
+    expect(wang1.failedMonths[0].activeDays).toBe(0);
+    expect(wang1.failedMonths[0].requiredDays).toBe(2);
+
+    expect(describeRuleSummary(report.options)).toContain('每月 22日–23日 范围内至少达标 2 天');
+
+    const notice = buildPlainTextNotice(report, {
+      title: '月度刷脸核查',
+      organization: '',
+      author: '',
+      includeDateReverseTable: true,
+      includeAllDetailTable: true,
+    });
+    expect(notice).toContain('1个月未达标');
+    expect(notice).toContain('2026-12（22日-23日）');
+
+    const wordRes = await buildWordReport(report, {
+      title: '月度刷脸核查',
+      organization: '',
+      author: '',
+      includeDateReverseTable: true,
+      includeAllDetailTable: true,
+    });
+    expect(wordRes.bytes[0]).toBe(0x50);
+    expect(wordRes.bytes[1]).toBe(0x4b);
+  });
+
+  it('功能 2：规则库增删改查、导入导出与历史规则记录/恢复正常工作', () => {
+    __resetRuleStorageForTest();
+
+    // 首次加载应包含内置预设规则
+    const initial = loadSavedRules();
+    expect(initial.length).toBeGreaterThanOrEqual(4);
+
+    // 新增自定义每月范围规则
+    const customConfig = {
+      ...createDefaultRuleConfig(),
+      mode: 'monthly' as const,
+      monthlyDayStart: 5,
+      monthlyDayEnd: 25,
+      minMonthlyDays: 12,
+      selectedChannels: ['西门岗人脸进1_门禁通道_1'],
+    };
+    const { rules: afterAdd, created } = addSavedRule(
+      '安保月度5-25日考核',
+      '每月5日至25日至少12天',
+      customConfig,
+    );
+    expect(afterAdd.length).toBe(initial.length + 1);
+    expect(created.name).toBe('安保月度5-25日考核');
+
+    // 编辑、复制、导出与导入
+    const afterUpdate = updateSavedRule(created.id, { name: '安保月度5-25日考核(修订)' });
+    expect(afterUpdate.find((r) => r.id === created.id)?.name).toBe('安保月度5-25日考核(修订)');
+
+    const afterDup = duplicateSavedRule(created.id);
+    expect(afterDup.length).toBe(afterUpdate.length + 1);
+
+    const exported = exportRulesToJson([afterUpdate[0]]);
+    const { importedCount } = importRulesFromJson(exported);
+    expect(importedCount).toBe(1);
+
+    // 删除规则
+    const beforeDelCount = loadSavedRules().length;
+    const afterDel = deleteSavedRule(created.id);
+    expect(afterDel.length).toBe(beforeDelCount - 1);
+
+    // 历史规则自动记录与去重、恢复
+    const baseOptions: CheckOptions = {
+      ...createDefaultRuleConfig(),
+      startDate: '2026-12-01',
+      endDate: '2026-12-31',
+    };
+    const applied = applyRuleConfigToOptions(baseOptions, customConfig);
+    expect(applied.mode).toBe('monthly');
+    expect(applied.monthlyDayStart).toBe(5);
+    expect(applied.monthlyDayEnd).toBe(25);
+    expect(applied.selectedChannels).toEqual(['西门岗人脸进1_门禁通道_1']);
+
+    const hist1 = recordRuleHistory({
+      ruleName: '安保月度5-25日考核',
+      source: 'apply',
+      options: applied,
+    });
+    expect(hist1.length).toBe(1);
+
+    // 连续相同配置再次记录时合并为最新 1 条而非重复刷屏
+    const hist2 = recordRuleHistory({
+      ruleName: '安保月度5-25日考核',
+      source: 'export_word',
+      options: applied,
+    });
+    expect(hist2.length).toBe(1);
+    expect(hist2[0].source).toBe('export_word');
+    expect(loadRuleHistory().length).toBe(1);
+
+    // 清空历史
+    clearRuleHistory();
+    expect(loadRuleHistory().length).toBe(0);
   });
 });

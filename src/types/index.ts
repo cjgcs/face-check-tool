@@ -80,7 +80,8 @@ export type CheckMode =
   | 'daily'            // 每天一次/N次（含周末，仅排除自定义日/可选节假日）
   | 'workdays'         // 仅工作日（自动排周末与法定假日，含调休补班）
   | 'exclude_holidays' // 每日检查但排除法定节假日（周末仍检）
-  | 'weekly';          // 每周至少 N 天
+  | 'weekly'           // 每周至少 N 天
+  | 'monthly';         // 每月指定日范围至少 N 天
 
 export type EventTypeFilter = 'all' | 'in' | 'out' | 'pair';
 
@@ -90,6 +91,9 @@ export interface CheckOptions {
   mode: CheckMode;
   minDailyCount: number;
   minWeeklyDays: number;
+  minMonthlyDays?: number;    // 每月最少达标天数（默认 15）
+  monthlyDayStart?: number;   // 每月检查起始日 1-31（默认 1）
+  monthlyDayEnd?: number;     // 每月检查结束日 1-31（默认 31）
   useCnHolidays: boolean;
   customExcludedDates: string[];
   customIncludedDates: string[];
@@ -123,6 +127,43 @@ export interface WeekCheckDetail {
   passed: boolean;
 }
 
+export interface MonthCheckDetail {
+  monthKey: string;    // 例如 2026-12
+  monthLabel: string;  // 例如 2026-12 (1日-25日)
+  dayStart: number;
+  dayEnd: number;
+  activeDays: number;
+  requiredDays: number;
+  availableDays: number;
+  passed: boolean;
+}
+
+/**
+ * 可保存复用的检查规则配置（不含随导入文件变化的 startDate / endDate）
+ */
+export type SavedRuleConfig = Omit<CheckOptions, 'startDate' | 'endDate'>;
+
+export interface SavedRule {
+  id: string;
+  name: string;
+  description: string;
+  isBuiltin?: boolean;
+  config: SavedRuleConfig;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RuleHistoryEntry {
+  id: string;
+  ruleName: string;
+  source: 'apply' | 'create' | 'export_word' | 'copy_notice' | 'manual';
+  usedAt: string;
+  startDate: string;
+  endDate: string;
+  summary: string;
+  config: SavedRuleConfig;
+}
+
 export interface PersonCheckResult {
   key: string;
   displayName: string;
@@ -138,6 +179,8 @@ export interface PersonCheckResult {
   missingDetails: { date: string; reason: string }[];
   weekDetails: WeekCheckDetail[];
   failedWeeks: WeekCheckDetail[];
+  monthDetails: MonthCheckDetail[];
+  failedMonths: MonthCheckDetail[];
   isCompliant: boolean;
   complianceRate: number; // 0-100
   dayMap: Record<string, DayCheckDetail>;

@@ -9,6 +9,9 @@ import {
   Copy,
   FileText,
   Filter,
+  History,
+  Layers,
+  Plus,
   Search,
   ShieldCheck,
   Users,
@@ -18,10 +21,25 @@ import {
   describeRuleSummary,
   filterChannelsByQuery,
   mergeSelectedChannels,
+  normalizeMonthlyParams,
   parseExtraNames,
   runComplianceCheck,
 } from '../core/checker';
 import { groupRecordsByPerson } from '../core/parser';
+import {
+  addSavedRule,
+  applyRuleConfigToOptions,
+  clearRuleHistory,
+  deleteRuleHistoryItem,
+  deleteSavedRule,
+  duplicateSavedRule,
+  importRulesFromJson,
+  loadRuleHistory,
+  loadSavedRules,
+  recordRuleHistory,
+  restoreBuiltinRules,
+  updateSavedRule,
+} from '../core/ruleStorage';
 import { buildPlainTextNotice, buildWordReport } from '../core/wordExporter';
 import type {
   CheckMode,
@@ -29,9 +47,13 @@ import type {
   EventTypeFilter,
   ParsedDataset,
   ReportMeta,
+  RuleHistoryEntry,
+  SavedRule,
+  SavedRuleConfig,
 } from '../types';
 import { saveExportedFile } from '../utils/fileExport';
 import { HolidayCalendar } from './HolidayCalendar';
+import { RuleManagerModal, type RuleModalTab } from './RuleManagerModal';
 
 interface CheckPanelProps {
   dataset: ParsedDataset;
@@ -47,6 +69,7 @@ const MODE_LIST: { value: CheckMode; title: string; desc: string }[] = [
   { value: 'workdays', title: '仅工作日检查', desc: '自动排除周末与法定节假日，自动纳入调休补班日' },
   { value: 'exclude_holidays', title: '排除法定节假日', desc: '周末仍需刷脸，仅跳过中国法定节假日与手动排除日' },
   { value: 'weekly', title: '每周至少 N 天', desc: '按自然周统计，每周累计达标天数满足要求即合格' },
+  { value: 'monthly', title: '每月范围至少 N 天', desc: '可设每月如 1–25 日范围，月内累计达标天数满足即合格' },
 ];
 
 export const CheckPanel: React.FC<CheckPanelProps> = ({
@@ -65,9 +88,149 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
   const [resultTab, setResultTab] = useState<'abnormal' | 'byDate' | 'all' | 'notice'>('abnormal');
   const [exportingWord, setExportingWord] = useState(false);
 
+  // 规则库与历史规则状态
+  const [savedRules, setSavedRules] = useState<SavedRule[]>(() => loadSavedRules());
+  const [ruleHistory, setRuleHistory] = useState<RuleHistoryEntry[]>(() => loadRuleHistory());
+  const [activeRuleId, setActiveRuleId] = useState<string | null>(null);
+  const [activeRuleLabel, setActiveRuleLabel] = useState<string>('默认核查规则');
+  const [ruleModalOpen, setRuleModalOpen] = useState(false);
+  const [ruleModalTab, setRuleModalTab] = useState<RuleModalTab>('create');
+
   useEffect(() => {
     setChannelSearch('');
   }, [dataset]);
+
+  useEffect(() => {
+    if ((options.mode === 'weekly' || options.mode === 'monthly') && resultTab === 'byDate') {
+      setResultTab('abnormal');
+    }
+  }, [options.mode, resultTab]);
+
+  const monthlyParams = useMemo(() => normalizeMonthlyParams(options), [options]);
+
+  const openRuleModal = (tab: RuleModalTab) => {
+    setRuleModalTab(tab);
+    setRuleModalOpen(true);
+  };
+
+  const applyConfigAndSync = (
+    nextConfig: SavedRuleConfig,
+    label: string,
+    ruleId: string | null,
+    source: RuleHistoryEntry['source'],
+  ) => {
+    const nextOptions = applyRuleConfigToOptions(options, nextConfig);
+    onChangeOptions(nextOptions);
+    setExtraText(nextOptions.extraPersonNames.join('\n'));
+    setActiveRuleId(ruleId);
+    setActiveRuleLabel(label);
+    setRuleHistory(recordRuleHistory({ ruleName: label, source, options: nextOptions }));
+  };
+
+  const handleCreateRule = (
+    name: string,
+    description: string,
+    config: SavedRuleConfig,
+    applyNow: boolean,
+  ) => {
+    const { rules, created } = addSavedRule(name, description, config);
+    setSavedRules(rules);
+    if (applyNow) {
+      applyConfigAndSync(created.config, created.name, created.id, 'create');
+      onNotify(`已添加并应用新规则「${created.name}」`, 'success');
+    } else {
+      onNotify(`已将新规则「${created.name}」保存到规则库`, 'success');
+    }
+  };
+
+  const handleUpdateRule = (
+    id: string,
+    name: string,
+    description: string,
+    config: SavedRuleConfig,
+    applyNow: boolean,
+  ) => {
+    const next = updateSavedRule(id, { name, description, config });
+    setSavedRules(next);
+    if (applyNow || activeRuleId === id) {
+      applyConfigAndSync(config, name, id, 'apply');
+      onNotify(`已更新并应用规则「${name}」`, 'success');
+    } else {
+      onNotify(`已更新规则「${name}」`, 'success');
+    }
+  };
+
+  const handleApplyRule = (rule: SavedRule) => {
+    applyConfigAndSync(rule.config, rule.name, rule.id, 'apply');
+    onNotify(`已切换为规则「${rule.name}」`, 'success');
+  };
+
+  const handleDuplicateRule = (id: string) => {
+    const next = duplicateSavedRule(id);
+    setSavedRules(next);
+    onNotify('已复制出一条新规则副本，可点击编辑微调', 'success');
+  };
+
+  const handleDeleteRule = (id: string) => {
+    const target = savedRules.find((r) => r.id === id);
+    const next = deleteSavedRule(id);
+    setSavedRules(next);
+    if (activeRuleId === id) {
+      setActiveRuleId(null);
+      setActiveRuleLabel('自定义当前设置');
+    }
+    onNotify(`已删除规则${target ? `「${target.name}」` : ''}`, 'info');
+  };
+
+  const handleRestoreBuiltins = () => {
+    const next = restoreBuiltinRules();
+    setSavedRules(next);
+    onNotify('已恢复缺失的内置预设规则', 'success');
+  };
+
+  const handleImportRulesJson = (jsonText: string) => {
+    try {
+      const { rules, importedCount } = importRulesFromJson(jsonText);
+      setSavedRules(rules);
+      onNotify(`成功导入 ${importedCount} 条规则到规则库`, 'success');
+    } catch (err) {
+      onNotify(`导入失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  };
+
+  const handleApplyHistory = (entry: RuleHistoryEntry) => {
+    applyConfigAndSync(entry.config, `${entry.ruleName}（历史恢复）`, null, 'apply');
+    onNotify(`已恢复历史规则「${entry.ruleName}」`, 'success');
+  };
+
+  const handleSaveHistoryAsRule = (entry: RuleHistoryEntry) => {
+    const { rules, created } = addSavedRule(
+      entry.ruleName,
+      `由 ${entry.usedAt} 的历史记录另存`,
+      entry.config,
+    );
+    setSavedRules(rules);
+    onNotify(`已将历史规则另存为「${created.name}」`, 'success');
+  };
+
+  const handleRecordCurrentHistory = () => {
+    const next = recordRuleHistory({
+      ruleName: activeRuleLabel,
+      source: 'manual',
+      options,
+    });
+    setRuleHistory(next);
+    onNotify('已将当前规则配置保存到历史规则', 'success');
+  };
+
+  const handleDeleteHistory = (id: string) => {
+    setRuleHistory(deleteRuleHistoryItem(id));
+  };
+
+  const handleClearHistory = () => {
+    setRuleHistory(clearRuleHistory());
+    onNotify('已清空所有历史规则记录', 'info');
+  };
 
   const allGroups = useMemo(() => groupRecordsByPerson(dataset.records, 'asc'), [dataset.records]);
 
@@ -116,6 +279,13 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
   const handleExportWord = async () => {
     setExportingWord(true);
     try {
+      setRuleHistory(
+        recordRuleHistory({
+          ruleName: activeRuleLabel,
+          source: 'export_word',
+          options,
+        }),
+      );
       const res = await buildWordReport(report, meta);
       const saveRes = await saveExportedFile(
         res.bytes,
@@ -142,6 +312,13 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
         document.execCommand('copy');
         document.body.removeChild(ta);
       }
+      setRuleHistory(
+        recordRuleHistory({
+          ruleName: activeRuleLabel,
+          source: 'copy_notice',
+          options,
+        }),
+      );
       onNotify('通报文本已复制，可直接粘贴发送至微信/钉钉群', 'success');
     } catch {
       onNotify('复制失败，请手动选中文本框内容复制', 'error');
@@ -160,6 +337,61 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
           <span className="badge badge-info">
             应检 {report.requiredDates.length} 天 / 排除 {report.excludedDates.length} 天
           </span>
+        </div>
+
+        {/* 规则管理快捷操作栏 */}
+        <div className="rule-toolbar">
+          <div className="rule-toolbar-left">
+            <span className="form-label" style={{ marginRight: 2 }}>
+              当前规则：
+            </span>
+            <span className="badge badge-ok">{activeRuleLabel}</span>
+            {savedRules.length > 0 && (
+              <select
+                className="select rule-quick-select"
+                aria-label="快速切换已保存规则"
+                value={activeRuleId || ''}
+                onChange={(e) => {
+                  const found = savedRules.find((r) => r.id === e.target.value);
+                  if (found) handleApplyRule(found);
+                }}
+              >
+                <option value="">-- 快速切换已存规则 --</option>
+                {savedRules.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="inline-row" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => openRuleModal('create')}
+            >
+              <Plus size={14} />
+              新增规则
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => openRuleModal('manage')}
+            >
+              <Layers size={14} />
+              管理所有规则 ({savedRules.length})
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => openRuleModal('history')}
+            >
+              <History size={14} />
+              历史规则 ({ruleHistory.length})
+            </button>
+          </div>
         </div>
 
         <div className="mode-grid">
@@ -232,6 +464,66 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
               />
             </label>
           )}
+
+          {options.mode === 'monthly' && (
+            <>
+              <label className="form-field">
+                <span className="form-label">每月检查起始日（1–31 日）</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={31}
+                  className="input"
+                  value={monthlyParams.monthlyDayStart}
+                  onChange={(e) => {
+                    const start = Math.min(31, Math.max(1, Number(e.target.value) || 1));
+                    onChangeOptions({
+                      ...options,
+                      monthlyDayStart: start,
+                      monthlyDayEnd: Math.max(start, monthlyParams.monthlyDayEnd),
+                    });
+                  }}
+                />
+              </label>
+
+              <label className="form-field">
+                <span className="form-label">每月检查结束日（1–31 日）</span>
+                <input
+                  type="number"
+                  min={monthlyParams.monthlyDayStart}
+                  max={31}
+                  className="input"
+                  value={monthlyParams.monthlyDayEnd}
+                  onChange={(e) =>
+                    onChangeOptions({
+                      ...options,
+                      monthlyDayEnd: Math.min(
+                        31,
+                        Math.max(monthlyParams.monthlyDayStart, Number(e.target.value) || 31),
+                      ),
+                    })
+                  }
+                />
+              </label>
+
+              <label className="form-field">
+                <span className="form-label">每月最少达标天数</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={31}
+                  className="input"
+                  value={monthlyParams.minMonthlyDays}
+                  onChange={(e) =>
+                    onChangeOptions({
+                      ...options,
+                      minMonthlyDays: Math.min(31, Math.max(1, Number(e.target.value) || 1)),
+                    })
+                  }
+                />
+              </label>
+            </>
+          )}
         </div>
 
         <div className="inline-row" style={{ marginTop: 12, justifyContent: 'space-between' }}>
@@ -287,6 +579,8 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
             endDate={options.endDate}
             mode={options.mode}
             useCnHolidays={options.useCnHolidays}
+            monthlyDayStart={monthlyParams.monthlyDayStart}
+            monthlyDayEnd={monthlyParams.monthlyDayEnd}
             customExcludedDates={options.customExcludedDates}
             customIncludedDates={options.customIncludedDates}
             onChangeCustomDates={(excluded, included) =>
@@ -691,7 +985,7 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
           >
             异常人员汇总 ({report.abnormalPeopleCount})
           </button>
-          {options.mode !== 'weekly' && (
+          {options.mode !== 'weekly' && options.mode !== 'monthly' && (
             <button
               type="button"
               className={`sub-tab-btn ${resultTab === 'byDate' ? 'active' : ''}`}
@@ -725,8 +1019,20 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
                   <th>姓名</th>
                   <th>人员编号</th>
                   <th>部门/单位</th>
-                  <th>{options.mode === 'weekly' ? '不达标周数' : '缺刷/异常天数'}</th>
-                  <th>具体缺刷日期与原因</th>
+                  <th>
+                    {options.mode === 'weekly'
+                      ? '不达标周数'
+                      : options.mode === 'monthly'
+                        ? '不达标月数'
+                        : '缺刷/异常天数'}
+                  </th>
+                  <th>
+                    {options.mode === 'weekly'
+                      ? '未达标周次详情'
+                      : options.mode === 'monthly'
+                        ? '未达标月份详情'
+                        : '具体缺刷日期与原因'}
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -747,7 +1053,9 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
                       <span className="badge badge-bad">
                         {options.mode === 'weekly'
                           ? `${p.failedWeeks.length}/${p.weekDetails.length} 周`
-                          : `${p.missingDaysCount}/${p.requiredDaysCount} 天`}
+                          : options.mode === 'monthly'
+                            ? `${p.failedMonths.length}/${p.monthDetails.length} 月`
+                            : `${p.missingDaysCount}/${p.requiredDaysCount} 天`}
                       </span>
                     </td>
                     <td style={{ color: '#991b1b' }}>
@@ -755,15 +1063,19 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
                         ? p.failedWeeks
                             .map((w) => `${w.weekLabel}（实刷${w.activeDays}天/需${w.requiredDays}天）`)
                             .join('；')
-                        : p.missingDaysCount === p.requiredDaysCount && p.requiredDaysCount > 1
-                          ? `全程未达标（共 ${p.requiredDaysCount} 天）`
-                          : p.missingDetails
-                              .map((d) =>
-                                d.reason === '未刷脸'
-                                  ? d.date.slice(5)
-                                  : `${d.date.slice(5)}(${d.reason})`,
-                              )
-                              .join('、')}
+                        : options.mode === 'monthly'
+                          ? p.failedMonths
+                              .map((m) => `${m.monthLabel}（实刷${m.activeDays}天/需${m.requiredDays}天）`)
+                              .join('；')
+                          : p.missingDaysCount === p.requiredDaysCount && p.requiredDaysCount > 1
+                            ? `全程未达标（共 ${p.requiredDaysCount} 天）`
+                            : p.missingDetails
+                                .map((d) =>
+                                  d.reason === '未刷脸'
+                                    ? d.date.slice(5)
+                                    : `${d.date.slice(5)}(${d.reason})`,
+                                )
+                                .join('、')}
                     </td>
                   </tr>
                 ))}
@@ -864,6 +1176,30 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
 
         {resultTab === 'notice' && <pre className="notice-pre">{plainNotice}</pre>}
       </section>
+
+      <RuleManagerModal
+        open={ruleModalOpen}
+        initialTab={ruleModalTab}
+        rules={savedRules}
+        history={ruleHistory}
+        activeRuleId={activeRuleId}
+        currentOptions={options}
+        availableChannels={dataset.channels}
+        onClose={() => setRuleModalOpen(false)}
+        onCreateRule={handleCreateRule}
+        onUpdateRule={handleUpdateRule}
+        onApplyRule={handleApplyRule}
+        onDuplicateRule={handleDuplicateRule}
+        onDeleteRule={handleDeleteRule}
+        onRestoreBuiltins={handleRestoreBuiltins}
+        onImportRulesJson={handleImportRulesJson}
+        onApplyHistory={handleApplyHistory}
+        onSaveHistoryAsRule={handleSaveHistoryAsRule}
+        onRecordCurrentHistory={handleRecordCurrentHistory}
+        onDeleteHistory={handleDeleteHistory}
+        onClearHistory={handleClearHistory}
+        onNotify={onNotify}
+      />
     </div>
   );
 };

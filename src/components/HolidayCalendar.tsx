@@ -12,6 +12,8 @@ interface HolidayCalendarProps {
   endDate: string;
   mode: CheckMode;
   useCnHolidays: boolean;
+  monthlyDayStart?: number;
+  monthlyDayEnd?: number;
   customExcludedDates: string[];
   customIncludedDates: string[];
   onChangeCustomDates: (excluded: string[], included: string[]) => void;
@@ -24,6 +26,8 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
   endDate,
   mode,
   useCnHolidays,
+  monthlyDayStart,
+  monthlyDayEnd,
   customExcludedDates,
   customIncludedDates,
   onChangeCustomDates,
@@ -65,6 +69,9 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
       useCnHolidays,
       new Set(),
       new Set(),
+      mode === 'monthly'
+        ? { startDay: monthlyDayStart ?? 1, endDay: monthlyDayEnd ?? 31 }
+        : undefined,
     );
 
     if (nextExcluded.has(dateStr)) {
@@ -160,6 +167,9 @@ export const HolidayCalendar: React.FC<HolidayCalendarProps> = ({
             useCnHolidays,
             excludedSet,
             includedSet,
+            mode === 'monthly'
+              ? { startDay: monthlyDayStart ?? 1, endDay: monthlyDayEnd ?? 31 }
+              : undefined,
           );
 
           let cls = 'cal-day';

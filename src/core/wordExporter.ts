@@ -99,6 +99,12 @@ function formatMissingListForPerson(p: PersonCheckResult, mode: CheckReport['opt
       .map((w) => `${w.weekLabel}（实刷${w.activeDays}天/需${w.requiredDays}天）`)
       .join('；');
   }
+  if (mode === 'monthly') {
+    if (p.failedMonths.length === 0) return '无';
+    return p.failedMonths
+      .map((m) => `${m.monthLabel}（实刷${m.activeDays}天/需${m.requiredDays}天）`)
+      .join('；');
+  }
   if (p.missingDetails.length === 0) return '无';
   if (p.missingDaysCount === p.requiredDaysCount && p.requiredDaysCount > 1) {
     return `全程未达标（共 ${p.requiredDaysCount} 天${p.isExtraOnly ? '，表中无记录' : ''}）`;
@@ -130,7 +136,9 @@ export function buildPlainTextNotice(report: CheckReport, meta: ReportMeta): str
       const countText =
         report.options.mode === 'weekly'
           ? `${p.failedWeeks.length}周未达标`
-          : `缺刷${p.missingDaysCount}天`;
+          : report.options.mode === 'monthly'
+            ? `${p.failedMonths.length}个月未达标`
+            : `缺刷${p.missingDaysCount}天`;
       lines.push(`${idx + 1}. ${p.displayName}（${countText}）：${detail}`);
     });
   }
@@ -155,6 +163,8 @@ export async function buildWordReport(
   const orgName = meta.organization.trim();
   const authorName = meta.author.trim();
   const isWeekly = report.options.mode === 'weekly';
+  const isMonthly = report.options.mode === 'monthly';
+  const isPeriodMode = isWeekly || isMonthly;
 
   const children: (Paragraph | Table)[] = [];
 
@@ -286,20 +296,34 @@ export async function buildWordReport(
           makeCell('姓名', { bold: true, bg: HEADER_BG, color: 'FFFFFF', align: AlignmentType.CENTER, widthPct: 12 }),
           makeCell('人员编号', { bold: true, bg: HEADER_BG, color: 'FFFFFF', align: AlignmentType.CENTER, widthPct: 14 }),
           makeCell('部门/单位', { bold: true, bg: HEADER_BG, color: 'FFFFFF', align: AlignmentType.CENTER, widthPct: 15 }),
-          makeCell(isWeekly ? '应检周/不达标周' : '应检/实达标/缺刷', {
-            bold: true,
-            bg: HEADER_BG,
-            color: 'FFFFFF',
-            align: AlignmentType.CENTER,
-            widthPct: 15,
-          }),
-          makeCell(isWeekly ? '未达标周次详情' : '具体缺刷/异常日期清单', {
-            bold: true,
-            bg: HEADER_BG,
-            color: 'FFFFFF',
-            align: AlignmentType.LEFT,
-            widthPct: 37,
-          }),
+          makeCell(
+            isWeekly
+              ? '应检周/不达标周'
+              : isMonthly
+                ? '应检月/不达标月'
+                : '应检/实达标/缺刷',
+            {
+              bold: true,
+              bg: HEADER_BG,
+              color: 'FFFFFF',
+              align: AlignmentType.CENTER,
+              widthPct: 15,
+            },
+          ),
+          makeCell(
+            isWeekly
+              ? '未达标周次详情'
+              : isMonthly
+                ? '未达标月份详情'
+                : '具体缺刷/异常日期清单',
+            {
+              bold: true,
+              bg: HEADER_BG,
+              color: 'FFFFFF',
+              align: AlignmentType.LEFT,
+              widthPct: 37,
+            },
+          ),
         ],
       }),
     ];
@@ -308,7 +332,9 @@ export async function buildWordReport(
       const bg = idx % 2 === 1 ? STRIPE_BG : undefined;
       const statStr = isWeekly
         ? `${p.weekDetails.length}周 / 缺${p.failedWeeks.length}周`
-        : `${p.requiredDaysCount} / ${p.passedDaysCount} / ${p.missingDaysCount}`;
+        : isMonthly
+          ? `${p.monthDetails.length}月 / 缺${p.failedMonths.length}月`
+          : `${p.requiredDaysCount} / ${p.passedDaysCount} / ${p.missingDaysCount}`;
       const detailStr = formatMissingListForPerson(p, report.options.mode);
 
       abnormalRows.push(
@@ -337,7 +363,7 @@ export async function buildWordReport(
   const cnNumbers = ['', '一', '二', '三', '四', '五'];
 
   // ==================== 三、按日期反查视图（每日缺刷名单） ====================
-  if (meta.includeDateReverseTable && !isWeekly) {
+  if (meta.includeDateReverseTable && !isPeriodMode) {
     children.push(makeSectionTitle(`${cnNumbers[sectionIndex]}、按日期反查（每日缺刷人员名单）`));
     sectionIndex++;
 

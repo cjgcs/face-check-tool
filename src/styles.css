@@ -853,6 +853,127 @@ textarea {
   color: var(--text-muted);
 }
 
+/* Rule Toolbar & Rule Manager Modal */
+.rule-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  border: 1px solid var(--primary-border);
+  background: var(--primary-soft);
+}
+
+.rule-toolbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rule-quick-select {
+  width: auto;
+  min-width: 190px;
+  max-width: 260px;
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.rule-modal-panel {
+  max-width: 820px;
+}
+
+.rule-modal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.rule-preview-box {
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--primary-border);
+  background: var(--primary-soft);
+  font-size: 12px;
+  color: var(--primary);
+  line-height: 1.6;
+}
+
+.rule-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rule-item-card {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 12px 14px;
+  background: #ffffff;
+  transition: border-color 0.15s ease;
+}
+
+.rule-item-card.active {
+  border-color: var(--primary);
+  background: #f8fbff;
+  box-shadow: 0 0 0 1px var(--primary-border);
+}
+
+.rule-item-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.rule-item-title {
+  font-size: 14px;
+  color: var(--text);
+}
+
+.rule-item-desc {
+  margin: 0 0 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.rule-item-summary {
+  margin: 0 0 10px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.rule-item-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rule-btn-danger {
+  color: var(--danger);
+  border-color: #fecaca;
+}
+
+.rule-btn-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: #fca5a5;
+}
+
 /* Modal */
 .modal-backdrop {
   position: fixed;
