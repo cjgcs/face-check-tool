@@ -64,13 +64,13 @@ interface CheckPanelProps {
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-const MODE_LIST: { value: CheckMode; title: string; desc: string }[] = [
-  { value: 'daily', title: '每天至少一次/N次', desc: '区间内每一天（含周末）均需达标，可手动排除日期' },
-  { value: 'workdays', title: '仅工作日检查', desc: '自动排除周末与法定节假日，自动纳入调休补班日' },
-  { value: 'exclude_holidays', title: '排除法定节假日', desc: '周末仍需刷脸，仅跳过中国法定节假日与手动排除日' },
-  { value: 'weekly', title: '每周至少 N 天', desc: '按自然周统计，每周累计达标天数满足要求即合格' },
-  { value: 'monthly', title: '每月范围至少 N 天', desc: '可设每月如 1–25 日范围，月内累计达标天数满足即合格' },
-];
+const MODE_SHORT_LABEL: Record<CheckMode, string> = {
+  daily: '每天',
+  workdays: '工作日',
+  exclude_holidays: '排节假日',
+  weekly: '按周',
+  monthly: '按月范围',
+};
 
 export const CheckPanel: React.FC<CheckPanelProps> = ({
   dataset,
@@ -91,8 +91,16 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
   // 规则库与历史规则状态
   const [savedRules, setSavedRules] = useState<SavedRule[]>(() => loadSavedRules());
   const [ruleHistory, setRuleHistory] = useState<RuleHistoryEntry[]>(() => loadRuleHistory());
-  const [activeRuleId, setActiveRuleId] = useState<string | null>(null);
-  const [activeRuleLabel, setActiveRuleLabel] = useState<string>('默认核查规则');
+  const [activeRuleId, setActiveRuleId] = useState<string | null>(() => {
+    const initRules = loadSavedRules();
+    const matched = initRules.find((r) => r.config.mode === options.mode);
+    return matched ? matched.id : null;
+  });
+  const [activeRuleLabel, setActiveRuleLabel] = useState<string>(() => {
+    const initRules = loadSavedRules();
+    const matched = initRules.find((r) => r.config.mode === options.mode);
+    return matched ? matched.name : '默认核查规则';
+  });
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [ruleModalTab, setRuleModalTab] = useState<RuleModalTab>('create');
 
@@ -394,21 +402,93 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
           </div>
         </div>
 
+        {/* 动态规则方块区：实时同步规则库中的新增、编辑与删除 */}
         <div className="mode-grid">
-          {MODE_LIST.map((m) => (
-            <button
-              key={m.value}
-              type="button"
-              className={`mode-card ${options.mode === m.value ? 'active' : ''}`}
-              onClick={() => onChangeOptions({ ...options, mode: m.value })}
-            >
-              <div className="mode-card-title">{m.title}</div>
-              <div className="mode-card-desc">{m.desc}</div>
-            </button>
-          ))}
+          {savedRules.map((rule) => {
+            const isActive = activeRuleId === rule.id;
+            const cardSummary =
+              rule.description ||
+              describeRuleSummary({
+                ...rule.config,
+                startDate: options.startDate,
+                endDate: options.endDate,
+              });
+            return (
+              <div
+                key={rule.id}
+                role="button"
+                tabIndex={0}
+                className={`mode-card rule-tile-card ${isActive ? 'active' : ''}`}
+                onClick={() => handleApplyRule(rule)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleApplyRule(rule);
+                  }
+                }}
+              >
+                <div className="rule-tile-top">
+                  <div className="mode-card-title rule-tile-title">{rule.name}</div>
+                  <button
+                    type="button"
+                    className="rule-tile-remove"
+                    title="删除此规则"
+                    aria-label={`删除规则 ${rule.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteRule(rule.id);
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                <div className="rule-tile-badges">
+                  <span className="rule-tile-badge mode">{MODE_SHORT_LABEL[rule.config.mode]}</span>
+                  {!rule.isBuiltin && <span className="rule-tile-badge custom">自定义</span>}
+                  {rule.config.selectedChannels.length > 0 && (
+                    <span className="rule-tile-badge channel">
+                      限{rule.config.selectedChannels.length}通道
+                    </span>
+                  )}
+                </div>
+                <div className="mode-card-desc rule-tile-desc">{cardSummary}</div>
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            className="mode-card rule-tile-add"
+            onClick={() => openRuleModal('create')}
+          >
+            <Plus size={18} />
+            <div className="mode-card-title" style={{ marginTop: 4 }}>
+              新增自定义规则
+            </div>
+            <div className="mode-card-desc">点击添加每月范围、通道限定等新规则方块</div>
+          </button>
         </div>
 
         <div className="form-grid">
+          <label className="form-field">
+            <span className="form-label">当前检查模式</span>
+            <select
+              className="select"
+              value={options.mode}
+              onChange={(e) => {
+                setActiveRuleId(null);
+                setActiveRuleLabel('自定义临时调整');
+                onChangeOptions({ ...options, mode: e.target.value as CheckMode });
+              }}
+            >
+              <option value="daily">每天至少一次 / N 次（含周末）</option>
+              <option value="workdays">仅工作日检查（含法定节假日调休）</option>
+              <option value="exclude_holidays">排除法定节假日（周末仍检）</option>
+              <option value="weekly">每周至少 N 天</option>
+              <option value="monthly">每月指定日范围至少 N 天</option>
+            </select>
+          </label>
+
           <label className="form-field">
             <span className="form-label">核查开始日期</span>
             <input

@@ -179,6 +179,21 @@ export function getBuiltinRules(): SavedRule[] {
       updatedAt: ts,
     },
     {
+      id: 'builtin_exclude_holidays',
+      name: '排除法定节假日（周末仍检）',
+      description: '周末正常要求刷脸，仅自动跳过中国法定节假日与手动排除日。',
+      isBuiltin: true,
+      config: normalizeRuleConfig({
+        mode: 'exclude_holidays',
+        minDailyCount: 1,
+        useCnHolidays: true,
+        dedupSeconds: 30,
+        excludeFailed: true,
+      }),
+      createdAt: ts,
+      updatedAt: ts,
+    },
+    {
       id: 'builtin_monthly_range',
       name: '月度区间核查（每月1日-25日至少15天）',
       description: '按每个自然月 1 日至 25 日统计，累计达标天数不少于 15 天即合格（可自由修改日范围与天数）。',
