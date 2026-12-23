@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+desktop/webdist/
+*.exe
+*.apk
+
+# Capacitor native project (generated in CI / local sync)
+android/
+ios/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+*.tsbuildinfo

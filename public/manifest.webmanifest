@@ -1,0 +1,16 @@
+{
+  "name": "刷脸门禁数据清洗与核查工具",
+  "short_name": "刷脸核查",
+  "description": "纯本地离线处理门禁刷脸数据，按人拆分工作表并输出 Word 核查报告",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1e40af",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
