@@ -1,7 +1,11 @@
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
-import { runComplianceCheck } from '../src/core/checker';
+import {
+  filterChannelsByQuery,
+  mergeSelectedChannels,
+  runComplianceCheck,
+} from '../src/core/checker';
 import { buildSplitWorkbook } from '../src/core/excelExporter';
 import { groupRecordsByPerson, parseWorkbookInputs } from '../src/core/parser';
 import { buildPlainTextNotice, buildWordReport } from '../src/core/wordExporter';
@@ -198,5 +202,51 @@ describe('核心门禁数据清洗、拆分与核查引擎', () => {
       '2026-01-02',
       '2026-01-03',
     ]);
+  });
+
+  it('功能 2：通道搜索可按关键词筛选，多次搜索多选并清空搜索框后仍保留已选通道且过滤生效', () => {
+    const dataset = parseWorkbookInputs([
+      { name: '同步大华门禁机.xlsx', buffer: createDahuaSampleBuffer() },
+    ]);
+
+    // 第一次搜索「西门」并多选
+    const westMatches = filterChannelsByQuery(dataset.channels, '西门');
+    expect(westMatches).toEqual(['西门岗人脸进1_门禁通道_1']);
+    let selected = mergeSelectedChannels([], westMatches);
+
+    // 第二次搜索「南门 通道」并追加多选
+    const southMatches = filterChannelsByQuery(dataset.channels, '南门 通道');
+    expect(southMatches).toEqual(['南门岗左出1_门禁通道_1']);
+    selected = mergeSelectedChannels(selected, southMatches);
+
+    // 清空搜索框后应显示全部通道，且之前选择的 2 个通道完整保留
+    expect(filterChannelsByQuery(dataset.channels, '')).toEqual(dataset.channels);
+    expect(selected).toEqual(['西门岗人脸进1_门禁通道_1', '南门岗左出1_门禁通道_1']);
+
+    // 将多选通道应用于合规检查：仅统计所选两个通道的记录
+    const report = runComplianceCheck(dataset, {
+      startDate: '2026-12-21',
+      endDate: '2026-12-23',
+      mode: 'daily',
+      minDailyCount: 1,
+      minWeeklyDays: 5,
+      useCnHolidays: true,
+      customExcludedDates: [],
+      customIncludedDates: [],
+      excludeFailed: true,
+      dedupSeconds: 30,
+      eventTypeFilter: 'all',
+      selectedChannels: selected,
+      timeWindowEnabled: false,
+      timeWindowStart: '06:00',
+      timeWindowEnd: '22:00',
+      excludedPersonKeys: [],
+      extraPersonNames: [],
+    });
+
+    const shao = report.personResults.find((p) => p.displayName === '邵广阳')!;
+    expect(shao.passedDaysCount).toBe(2); // 12-22(南门) 与 12-23(西门) 均被保留
+    const zhang = report.personResults.find((p) => p.displayName === '张恒')!;
+    expect(zhang.passedDaysCount).toBe(0); // 张恒仅在北门/施工/接待中心刷脸，已被通道过滤排除
   });
 });

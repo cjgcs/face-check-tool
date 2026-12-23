@@ -115,6 +115,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository for release notes
+        uses: actions/checkout@v4
+
       - name: Download Windows artifacts
         uses: actions/download-artifact@v4
         with:
@@ -127,15 +130,39 @@ jobs:
           name: android-apk
           path: dist-release
 
+      - name: Prepare Release Notes from CHANGELOG.md
+        run: |
+          TAG="${{ github.ref_name }}"
+          {
+            if [ -f CHANGELOG.md ]; then
+              NOTES=$(awk -v tag="$TAG" '
+                { sub(/\r$/, "") }
+                $0 == "## " tag { found=1; next }
+                found && /^## / { exit }
+                found { print }
+              ' CHANGELOG.md)
+              if [ -n "$NOTES" ]; then
+                echo "## 本次更新内容 (${TAG})"
+                echo "$NOTES"
+                echo ""
+                echo "---"
+                echo ""
+              fi
+            fi
+            cat <<'EOF'
+          ### 下载说明（纯本地离线运行，数据不上传云端）
+
+          - **Windows 7 / 10 / 11（64位推荐）**：下载 `face-check-tool-win7-x64.exe`，绿色免安装，双击即可自动打开界面使用。
+          - **老款 Windows 7（32位系统）**：下载 `face-check-tool-win7-x86.exe`。
+          - **Android 10 及以上手机**：下载 `face-check-tool-android10+.apk` 安装使用（导出的 Excel 与 Word 可直接保存或分享到微信/WPS）。
+          - **免安装网页版**：直接访问 GitHub Pages 在线打开（浏览器本地离线计算）。
+          EOF
+          } > release-notes.md
+          cat release-notes.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: "刷脸门禁数据清洗与核查工具 ${{ github.ref_name }}"
-          body: |
-            ### 下载说明（纯本地离线运行，数据不上传云端）
-
-            - **Windows 7 / 10 / 11（64位推荐）**：下载 `face-check-tool-win7-x64.exe`，绿色免安装，双击即可自动打开界面使用。
-            - **老款 Windows 7（32位系统）**：下载 `face-check-tool-win7-x86.exe`。
-            - **Android 10 及以上手机**：下载 `face-check-tool-android10+.apk` 安装使用（导出的 Excel 与 Word 可直接保存或分享到微信/WPS）。
-            - **免安装网页版**：直接访问 GitHub Pages 在线打开（浏览器本地离线计算）。
+          body_path: release-notes.md
           files: dist-release/*

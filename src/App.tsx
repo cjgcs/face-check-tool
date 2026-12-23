@@ -226,7 +226,7 @@ export const App: React.FC = () => {
       </main>
 
       <footer className="app-footer">
-        刷脸门禁数据清洗与核查工具 v1.0.0 ｜ 兼容 Windows 7+ &amp; Android 10+ ｜ 100% 本地离线引擎
+        刷脸门禁数据清洗与核查工具 v1.0.1 ｜ 兼容 Windows 7+ &amp; Android 10+ ｜ 100% 本地离线引擎
       </footer>
 
       <PersonDetailModal group={inspectGroup} onClose={() => setInspectGroup(null)} />

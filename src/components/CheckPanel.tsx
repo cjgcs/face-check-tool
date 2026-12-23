@@ -1,17 +1,26 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
   FileText,
   Filter,
+  Search,
   ShieldCheck,
   Users,
+  X,
 } from 'lucide-react';
-import { describeRuleSummary, parseExtraNames, runComplianceCheck } from '../core/checker';
+import {
+  describeRuleSummary,
+  filterChannelsByQuery,
+  mergeSelectedChannels,
+  parseExtraNames,
+  runComplianceCheck,
+} from '../core/checker';
 import { groupRecordsByPerson } from '../core/parser';
 import { buildPlainTextNotice, buildWordReport } from '../core/wordExporter';
 import type {
@@ -51,9 +60,14 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
   const [showCalendar, setShowCalendar] = useState(false);
   const [showAdvancedFilter, setShowAdvancedFilter] = useState(false);
   const [showPeoplePanel, setShowPeoplePanel] = useState(false);
+  const [channelSearch, setChannelSearch] = useState('');
   const [extraText, setExtraText] = useState(options.extraPersonNames.join('\n'));
   const [resultTab, setResultTab] = useState<'abnormal' | 'byDate' | 'all' | 'notice'>('abnormal');
   const [exportingWord, setExportingWord] = useState(false);
+
+  useEffect(() => {
+    setChannelSearch('');
+  }, [dataset]);
 
   const allGroups = useMemo(() => groupRecordsByPerson(dataset.records, 'asc'), [dataset.records]);
 
@@ -63,6 +77,21 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
   const excludedPersonSet = useMemo(
     () => new Set(options.excludedPersonKeys),
     [options.excludedPersonKeys],
+  );
+
+  const selectedChannelSet = useMemo(
+    () => new Set(options.selectedChannels),
+    [options.selectedChannels],
+  );
+
+  const filteredChannels = useMemo(
+    () => filterChannelsByQuery(dataset.channels, channelSearch),
+    [dataset.channels, channelSearch],
+  );
+
+  const unselectedFilteredChannels = useMemo(
+    () => filteredChannels.filter((ch) => !selectedChannelSet.has(ch)),
+    [filteredChannels, selectedChannelSet],
   );
 
   const toggleExcludePerson = (key: string) => {
@@ -235,6 +264,7 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
             >
               <Filter size={14} />
               清洗与通道过滤
+              {options.selectedChannels.length > 0 && ` (${options.selectedChannels.length} 通道)`}
               {showAdvancedFilter ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
 
@@ -361,36 +391,131 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
             </div>
 
             {dataset.channels.length > 0 && (
-              <div style={{ marginTop: 12 }}>
-                <div className="inline-row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+              <div className="channel-filter-section">
+                <div className="inline-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
                   <span className="form-label">
-                    限定门禁通道（未选表示全部通道均有效，已选 {options.selectedChannels.length} 个）
+                    限定门禁通道（未选表示全部通道均有效，已选 {options.selectedChannels.length} / 共 {dataset.channels.length} 个）
                   </span>
-                  {options.selectedChannels.length > 0 && (
+                  <div className="inline-row" style={{ gap: 6 }}>
+                    {unselectedFilteredChannels.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() =>
+                          onChangeOptions({
+                            ...options,
+                            selectedChannels: mergeSelectedChannels(
+                              options.selectedChannels,
+                              filteredChannels,
+                            ),
+                          })
+                        }
+                      >
+                        {channelSearch.trim()
+                          ? `全选匹配项 (+${unselectedFilteredChannels.length})`
+                          : `全选全部 (+${unselectedFilteredChannels.length})`}
+                      </button>
+                    )}
+                    {options.selectedChannels.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => onChangeOptions({ ...options, selectedChannels: [] })}
+                      >
+                        清空已选（全通道）
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 通道搜索框：清空搜索词不影响已勾选的通道 */}
+                <div className="channel-search-row">
+                  <div className="channel-search-box">
+                    <Search size={15} className="channel-search-icon" />
+                    <input
+                      type="text"
+                      className="input channel-search-input"
+                      value={channelSearch}
+                      onChange={(e) => setChannelSearch(e.target.value)}
+                      placeholder="输入关键词搜索门禁通道名称（支持空格分隔多词），选好后清空搜索仍保留已选项"
+                      aria-label="搜索门禁通道名称"
+                    />
+                    {channelSearch.length > 0 && (
+                      <button
+                        type="button"
+                        className="channel-search-clear"
+                        title="清空搜索框（保留已选通道）"
+                        aria-label="清空搜索框"
+                        onClick={() => setChannelSearch('')}
+                      >
+                        <X size={14} />
+                        <span>清空搜索</span>
+                      </button>
+                    )}
+                  </div>
+                  <span className="channel-search-count">
+                    {channelSearch.trim()
+                      ? `匹配 ${filteredChannels.length} / ${dataset.channels.length} 个`
+                      : `共 ${dataset.channels.length} 个通道`}
+                  </span>
+                </div>
+
+                {/* 已选通道汇总条（始终可见，清空搜索后仍清晰保留） */}
+                {options.selectedChannels.length > 0 && (
+                  <div className="selected-channels-bar">
+                    <span className="selected-channels-label">
+                      已选通道（{options.selectedChannels.length}，清空搜索后仍保留）：
+                    </span>
+                    <div className="selected-channels-tags">
+                      {options.selectedChannels.map((ch) => (
+                        <button
+                          key={ch}
+                          type="button"
+                          className="selected-channel-tag"
+                          title="点击取消选择此通道"
+                          onClick={() => toggleChannel(ch)}
+                        >
+                          <span>{ch}</span>
+                          <X size={12} />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 搜索匹配后的通道名称多选列表 */}
+                {filteredChannels.length > 0 ? (
+                  <div className="chip-list channel-option-list" role="group" aria-label="门禁通道多选列表">
+                    {filteredChannels.map((ch) => {
+                      const active = selectedChannelSet.has(ch);
+                      return (
+                        <button
+                          key={ch}
+                          type="button"
+                          aria-pressed={active}
+                          className={`chip-btn channel-option-btn ${active ? 'selected' : ''}`}
+                          onClick={() => toggleChannel(ch)}
+                        >
+                          <span className={`channel-checkbox-box ${active ? 'checked' : ''}`}>
+                            {active && <Check size={11} strokeWidth={3} />}
+                          </span>
+                          <span>{ch}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="channel-empty-tip">
+                    <span>未找到包含「{channelSearch.trim()}」的门禁通道</span>
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost"
-                      onClick={() => onChangeOptions({ ...options, selectedChannels: [] })}
+                      onClick={() => setChannelSearch('')}
                     >
-                      清空限定（全通道）
+                      清空搜索（保留已选）
                     </button>
-                  )}
-                </div>
-                <div className="chip-list">
-                  {dataset.channels.map((ch) => {
-                    const active = options.selectedChannels.includes(ch);
-                    return (
-                      <button
-                        key={ch}
-                        type="button"
-                        className={`chip-btn ${active ? 'selected' : ''}`}
-                        onClick={() => toggleChannel(ch)}
-                      >
-                        {ch}
-                      </button>
-                    );
-                  })}
-                </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -459,3 +459,33 @@ export function describeRuleSummary(options: CheckOptions): string {
   }
   return parts.join('；');
 }
+
+/**
+ * 按关键词过滤门禁通道名称（忽略大小写，支持空格/逗号分隔多关键词）
+ */
+export function filterChannelsByQuery(channels: string[], query: string): string[] {
+  const keywords = query
+    .trim()
+    .toLowerCase()
+    .split(/[\s,，、]+/)
+    .filter(Boolean);
+  if (keywords.length === 0) return channels;
+  return channels.filter((ch) => {
+    const lower = ch.toLowerCase();
+    return keywords.every((kw) => lower.includes(kw));
+  });
+}
+
+/**
+ * 将新勾选的通道合并到已选通道列表中（保留原有选择并去重）
+ */
+export function mergeSelectedChannels(
+  currentSelected: string[],
+  channelsToAdd: string[],
+): string[] {
+  const next = new Set(currentSelected);
+  for (const ch of channelsToAdd) {
+    next.add(ch);
+  }
+  return Array.from(next);
+}
