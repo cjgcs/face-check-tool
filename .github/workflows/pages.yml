@@ -15,11 +15,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
+    name: Build & Check Pages Readiness
     runs-on: ubuntu-latest
+    outputs:
+      pages_ready: ${{ steps.check_pages.outputs.ready }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,16 +39,55 @@ jobs:
       - name: Build web app
         run: npm run build
 
+      - name: Check GitHub Pages configuration
+        id: check_pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RESP_FILE="/tmp/pages_resp.json"
+          HTTP_CODE=$(curl -sS -o "$RESP_FILE" -w "%{http_code}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${{ github.repository }}/pages")
+          BUILD_TYPE=""
+          if [ "$HTTP_CODE" = "200" ]; then
+            BUILD_TYPE=$(node -e "const fs=require('fs'); try { const d=JSON.parse(fs.readFileSync('/tmp/pages_resp.json','utf8')); process.stdout.write(d.build_type || ''); } catch {}")
+          fi
+          echo "Pages API HTTP=$HTTP_CODE, build_type=$BUILD_TYPE"
+          if [ "$HTTP_CODE" = "200" ] && [ "$BUILD_TYPE" = "workflow" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### GitHub Pages 尚未完成一次性启用（已跳过部署，避免误报失败）"
+              echo ""
+              echo "- 检测结果：HTTP \`${HTTP_CODE}\`，\`build_type=${BUILD_TYPE:-none}\`"
+              echo "- 说明：GitHub 安全策略禁止默认 \`GITHUB_TOKEN\` 首次创建 Pages 站点，请仓库管理员在网页端完成唯一一次开关设置："
+              echo "  1. 打开 https://github.com/${{ github.repository }}/settings/pages"
+              echo "  2. 在 **Build and deployment → Source** 选择 **GitHub Actions**"
+              echo "  3. 回到 Actions 页面手动点击 **Run workflow**（或下次 push 自动部署）即可上线。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Setup Pages
+        if: steps.check_pages.outputs.ready == 'true'
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Upload Pages artifact
+        if: steps.check_pages.outputs.ready == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: './dist'
 
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    if: needs.build.outputs.pages_ready == 'true'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
