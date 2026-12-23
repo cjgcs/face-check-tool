@@ -25,6 +25,12 @@ import {
   updateSavedRule,
 } from '../src/core/ruleStorage';
 import { buildPlainTextNotice, buildWordReport } from '../src/core/wordExporter';
+import {
+  decodeUtf8Fallback,
+  encodeUtf8,
+  readBlobAsArrayBuffer,
+  readBlobAsText,
+} from '../src/utils/fileRead';
 import type { CheckOptions, ReportMeta } from '../src/types';
 
 function createDahuaSampleBuffer(): ArrayBuffer {
@@ -404,5 +410,53 @@ describe('核心门禁数据清洗、拆分与核查引擎', () => {
     // 清空历史
     clearRuleHistory();
     expect(loadRuleHistory().length).toBe(0);
+  });
+
+  it('旧版内网浏览器兼容：缺少 Blob.arrayBuffer / Blob.text 时自动回退 FileReader 读取', async () => {
+    const sampleBuf = createDahuaSampleBuffer();
+    const origFileReader = globalThis.FileReader;
+
+    // 模拟仅支持 FileReader、不支持 Blob.prototype.arrayBuffer/text 的旧版 Win7/内网浏览器
+    class MockFileReader {
+      result: ArrayBuffer | string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      readAsArrayBuffer(blob: { __buf?: ArrayBuffer }) {
+        this.result = blob.__buf ?? new ArrayBuffer(0);
+        this.onload?.();
+      }
+      readAsText(blob: { __text?: string }) {
+        this.result = blob.__text ?? '';
+        this.onload?.();
+      }
+    }
+
+    (globalThis as unknown as { FileReader: unknown }).FileReader = MockFileReader;
+    try {
+      const legacyExcelFile = { __buf: sampleBuf } as unknown as Blob;
+      const readBuf = await readBlobAsArrayBuffer(legacyExcelFile);
+      expect(readBuf.byteLength).toBe(sampleBuf.byteLength);
+
+      // 回退读取出的 buffer 可正常被大华解析引擎解析
+      const parsed = parseWorkbookInputs([{ name: '内网测试.xlsx', buffer: readBuf }]);
+      expect(parsed.records.length).toBe(10);
+
+      const legacyJsonFile = { __text: '{"version":1,"rules":[]}' } as unknown as Blob;
+      const readText = await readBlobAsText(legacyJsonFile);
+      expect(readText).toBe('{"version":1,"rules":[]}');
+
+      // UTF-8 编解码回退验证（含中文与特殊符号）
+      const origTextEncoder = globalThis.TextEncoder;
+      (globalThis as unknown as { TextEncoder: unknown }).TextEncoder = undefined;
+      try {
+        const bytes = encodeUtf8('门禁规则_测试123');
+        expect(decodeUtf8Fallback(bytes)).toBe('门禁规则_测试123');
+      } finally {
+        (globalThis as unknown as { TextEncoder: unknown }).TextEncoder = origTextEncoder;
+      }
+    } finally {
+      (globalThis as unknown as { FileReader: unknown }).FileReader = origFileReader;
+    }
   });
 });

@@ -6,6 +6,7 @@ import type {
   PersonGroup,
   RawRecord,
 } from '../types';
+import { decodeUtf8Fallback } from '../utils/fileRead';
 
 const COLUMN_ALIASES: Record<keyof ColumnMapping, string[]> = {
   time: ['时间', '打卡时间', '刷卡时间', '通行时间', '刷脸时间', '记录时间', '日期时间', 'time', 'datetime'],
@@ -149,9 +150,16 @@ export function parseDateTimeValue(val: unknown): ParsedTimeResult | null {
 
 function decodeCsvBuffer(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
+  const hasBom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  const payload = hasBom ? bytes.subarray(3) : bytes;
+
+  if (typeof TextDecoder === 'undefined') {
+    return decodeUtf8Fallback(payload);
+  }
+
   // 去掉 UTF-8 BOM
-  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-    return new TextDecoder('utf-8').decode(bytes.subarray(3));
+  if (hasBom) {
+    return new TextDecoder('utf-8').decode(payload);
   }
   const utf8Text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
   // 若 UTF-8 解码出现替换字符 U+FFFD，则回退 GBK/GB18030

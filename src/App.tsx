@@ -9,6 +9,7 @@ import {
   parseWorkbookInputs,
   rebuildDatasetWithMapping,
 } from './core/parser';
+import { readBlobAsArrayBuffer } from './utils/fileRead';
 import type {
   CheckOptions,
   ColumnMapping,
@@ -93,7 +94,7 @@ export const App: React.FC = () => {
       const inputs = await Promise.all(
         arr.map(async (f) => ({
           name: f.name,
-          buffer: await f.arrayBuffer(),
+          buffer: await readBlobAsArrayBuffer(f),
         })),
       );
       const parsed = parseWorkbookInputs(inputs);
@@ -229,7 +230,7 @@ export const App: React.FC = () => {
       </main>
 
       <footer className="app-footer">
-        刷脸门禁数据清洗与核查工具 v1.0.2 ｜ 兼容 Windows 7+ &amp; Android 10+ ｜ 100% 本地离线引擎
+        刷脸门禁数据清洗与核查工具 v1.0.3 ｜ 兼容 Windows 7+ &amp; Android 10+ ｜ 100% 本地离线引擎
       </footer>
 
       <PersonDetailModal group={inspectGroup} onClose={() => setInspectGroup(null)} />

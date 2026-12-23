@@ -36,6 +36,7 @@ import type {
   SavedRuleConfig,
 } from '../types';
 import { saveExportedFile } from '../utils/fileExport';
+import { encodeUtf8, readBlobAsText } from '../utils/fileRead';
 
 export type RuleModalTab = 'create' | 'manage' | 'history';
 
@@ -209,7 +210,7 @@ export const RuleManagerModal: React.FC<RuleManagerModalProps> = ({
   const handleExportJson = async () => {
     try {
       const json = exportRulesToJson(rules);
-      const bytes = new TextEncoder().encode(json);
+      const bytes = encodeUtf8(json);
       const res = await saveExportedFile(bytes, '刷脸核查规则备份.json', 'application/json');
       onNotify(res.message, res.success ? 'success' : 'error');
     } catch (err) {
@@ -222,7 +223,7 @@ export const RuleManagerModal: React.FC<RuleManagerModalProps> = ({
     e.target.value = '';
     if (!file) return;
     try {
-      const text = await file.text();
+      const text = await readBlobAsText(file);
       onImportRulesJson(text);
     } catch (err) {
       onNotify(`读取导入文件失败：${err instanceof Error ? err.message : String(err)}`, 'error');

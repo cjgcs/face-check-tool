@@ -1,3 +1,7 @@
+import { installBrowserCompatPolyfills } from './utils/browserCompat';
+
+installBrowserCompatPolyfills();
+
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';

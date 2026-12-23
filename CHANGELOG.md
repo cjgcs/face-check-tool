@@ -1,5 +1,14 @@
 # 更新日志 (Changelog)
 
+## v1.0.3
+
+### 问题修复
+- **修复企业内网 / Windows 7 旧版浏览器导入文件报 `T.arrayBuffer is not function` 错误**：
+  - 旧版内核浏览器（如 Chrome 64–75、360安全/极速浏览器、QQ浏览器、旧版 EdgeHTML 等）未内置 Chrome 76+ 才引入的 `Blob.prototype.arrayBuffer()` 与 `Blob.prototype.text()`。
+  - 新增跨浏览器文件读取兼容层（优先使用原生 API，缺失时自动无缝回退至 `FileReader`），同时覆盖 **Excel/CSV 拖入与选择导入**、**Word (`.docx`) 报告生成导出**、**规则备份 JSON 导入/导出** 全链路。
+  - 在应用启动阶段自动按需注入 `Blob.prototype.arrayBuffer`、`Blob.prototype.text`、`Object.fromEntries`、`String.prototype.replaceAll`、`Array.prototype.at`、`Array.prototype.flat` / `flatMap` 兼容补丁，并将打包编译目标下调至 `chrome64 / es2018`，全面提升企业内网老旧系统与双核浏览器的离线运行稳定性。
+  - 补充旧版 EdgeHTML `msSaveOrOpenBlob` 文件下载回退支持及 `TextEncoder` / `TextDecoder` 缺失兜底。
+
 ## v1.0.2
 
 ### 功能优化

@@ -79,6 +79,19 @@ export async function saveExportedFile(
   // Web / Win7 绿色 .exe 浏览器下载
   const arrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   const blob = new Blob([arrayBuffer], { type: mimeType });
+
+  // 兼容旧版 EdgeHTML / IE 的 msSaveOrOpenBlob 下载接口
+  const legacyNav = navigator as Navigator & {
+    msSaveOrOpenBlob?: (blob: Blob, defaultName?: string) => boolean;
+  };
+  if (typeof legacyNav.msSaveOrOpenBlob === 'function') {
+    legacyNav.msSaveOrOpenBlob(blob, fileName);
+    return {
+      success: true,
+      message: `已开始下载「${fileName}」。`,
+    };
+  }
+
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

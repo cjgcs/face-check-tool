@@ -16,6 +16,7 @@ import {
   WidthType,
 } from 'docx';
 import type { CheckReport, PersonCheckResult, ReportMeta } from '../types';
+import { readBlobAsArrayBuffer } from '../utils/fileRead';
 import { describeRuleSummary } from './checker';
 
 const FONT_FAMILY = '微软雅黑';
@@ -535,7 +536,7 @@ export async function buildWordReport(
   });
 
   const blob = await Packer.toBlob(doc);
-  const arrayBuffer = await blob.arrayBuffer();
+  const arrayBuffer = await readBlobAsArrayBuffer(blob);
   const bytes = new Uint8Array(arrayBuffer);
   const startTag = report.options.startDate.replace(/-/g, '');
   const endTag = report.options.endDate.replace(/-/g, '');

@@ -6,8 +6,8 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   build: {
-    // 兼容 Windows 7 上的旧版 Chrome 80+ / Edge 109 以及 Android 10 WebView
-    target: ['es2019', 'chrome74', 'safari13'],
+    // 兼容 Windows 7 企业内网旧版浏览器（Chrome 64+、360/QQ 双核浏览器、Edge 109）及 Android 10 WebView
+    target: ['es2018', 'chrome64', 'safari12'],
     outDir: 'dist',
     assetsInlineLimit: 4096,
     rollupOptions: {
