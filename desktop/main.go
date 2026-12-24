@@ -22,9 +22,31 @@ import (
 //go:embed all:webdist
 var embeddedFiles embed.FS
 
+const (
+	preferredPortStart = 18765
+	preferredPortCount = 11
+)
+
+// listenPreferredPort 优先绑定固定本地端口（保证浏览器 localStorage Origin 稳定），
+// 若被占用则依次顺延尝试，最后才退回系统随机空闲端口。
+func listenPreferredPort(requestedPort int) (net.Listener, error) {
+	if requestedPort > 0 {
+		return net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", requestedPort))
+	}
+	for i := 0; i < preferredPortCount; i++ {
+		p := preferredPortStart + i
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err == nil {
+			return ln, nil
+		}
+	}
+	return net.Listen("tcp", "127.0.0.1:0")
+}
+
 func main() {
-	port := flag.Int("port", 0, "指定本机监听端口（默认 0 为自动分配空闲端口）")
+	port := flag.Int("port", 0, "指定本机监听端口（默认优先使用 18765，占用时自动顺延）")
 	noBrowser := flag.Bool("no-browser", false, "仅启动本地服务，不自动打开浏览器")
+	dataDir := flag.String("data-dir", "", "自定义本地规则数据目录（默认保存在程序同级目录）")
 	flag.Parse()
 
 	// 修复 Windows 7 注册表可能将 .js/.css/.svg 识别为 text/plain 导致浏览器拒绝加载的问题
@@ -39,10 +61,14 @@ func main() {
 		log.Fatalf("加载内嵌前端资源失败: %v", err)
 	}
 
-	addr := fmt.Sprintf("127.0.0.1:%d", *port)
-	listener, err := net.Listen("tcp", addr)
+	store, storeErr := resolveStore(*dataDir)
+	if storeErr != nil {
+		log.Printf("警告：初始化本地规则文件存储失败（将仅使用浏览器本地缓存）: %v", storeErr)
+	}
+
+	listener, err := listenPreferredPort(*port)
 	if err != nil {
-		log.Fatalf("监听端口失败 (%s): %v", addr, err)
+		log.Fatalf("监听本地端口失败: %v", err)
 	}
 	actualPort := listener.Addr().(*net.TCPAddr).Port
 	url := fmt.Sprintf("http://127.0.0.1:%d/", actualPort)
@@ -50,8 +76,25 @@ func main() {
 	fileServer := http.FileServer(http.FS(subFS))
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte(`{"ok":true,"mode":"desktop-win7"}`))
+		resp := map[string]interface{}{
+			"ok":   true,
+			"mode": "desktop-win7",
+		}
+		if store != nil {
+			resp["storageMode"] = store.Mode()
+			resp["dataPath"] = store.FilePath()
+		}
+		writeJSON(w, http.StatusOK, resp)
+	})
+	mux.HandleFunc("/api/storage", func(w http.ResponseWriter, r *http.Request) {
+		if store == nil {
+			writeJSON(w, http.StatusServiceUnavailable, storageSaveResponse{
+				OK:    false,
+				Error: "本地文件存储不可用: " + storeErr.Error(),
+			})
+			return
+		}
+		store.HandleStorage(w, r)
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// 强制校正静态资源 MIME，彻底兼容 Windows 7 旧系统注册表
@@ -78,6 +121,11 @@ func main() {
 	fmt.Println("   刷脸门禁数据清洗与核查工具 (Windows 绿色离线版)")
 	fmt.Println("============================================================")
 	fmt.Printf("  本地访问地址: %s\n", url)
+	if store != nil {
+		fmt.Printf("  规则数据文件: %s\n", store.FilePath())
+		fmt.Println("  便携提示    : 自定义规则与历史会自动保存到上方文件，")
+		fmt.Println("                换电脑时将程序与该文件一起拷走即可保留全部规则。")
+	}
 	fmt.Println("  隐私保护说明: 所有 Excel 解析与 Word 生成均在本机离线完成，")
 	fmt.Println("                不会向任何外部服务器上传您的数据。")
 	fmt.Println("  操作提示    : 若浏览器未自动弹出，请手动复制上方地址打开。")

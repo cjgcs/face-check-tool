@@ -1,11 +1,50 @@
-import type { CheckOptions, RuleHistoryEntry, SavedRule, SavedRuleConfig } from '../types';
+import type { CheckOptions, ReportMeta, RuleHistoryEntry, SavedRule, SavedRuleConfig } from '../types';
 import { describeRuleSummary, normalizeMonthlyParams } from './checker';
 
 const RULES_STORAGE_KEY = 'face_check_tool_saved_rules_v1';
 const HISTORY_STORAGE_KEY = 'face_check_tool_rule_history_v1';
+const ACTIVE_RULE_STORAGE_KEY = 'face_check_tool_active_rule_id_v1';
+const REPORT_META_STORAGE_KEY = 'face_check_tool_report_meta_v1';
 const MAX_HISTORY_ITEMS = 50;
 
+export const DEFAULT_REPORT_META: ReportMeta = {
+  title: '门禁刷脸数据核查报告',
+  organization: '',
+  author: '',
+  includeDateReverseTable: true,
+  includeAllDetailTable: true,
+};
+
+export interface PersistedAppState {
+  version: 1;
+  updatedAt: string;
+  rules: SavedRule[];
+  history: RuleHistoryEntry[];
+  activeRuleId: string | null;
+  reportMeta: ReportMeta;
+}
+
 const memoryFallback = new Map<string, string>();
+const changeListeners = new Set<() => void>();
+let suppressChangeNotify = false;
+
+export function subscribeRuleStorageChange(listener: () => void): () => void {
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
+  };
+}
+
+function notifyStorageChanged(): void {
+  if (suppressChangeNotify) return;
+  changeListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
 
 function readStorage(key: string): string | null {
   try {
@@ -18,16 +57,30 @@ function readStorage(key: string): string | null {
   return memoryFallback.get(key) ?? null;
 }
 
-function writeStorage(key: string, value: string): void {
+function writeStorage(key: string, value: string, shouldNotify = true): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(key, value);
+      if (shouldNotify) notifyStorageChanged();
       return;
     }
   } catch {
     // 降级到内存存储
   }
   memoryFallback.set(key, value);
+  if (shouldNotify) notifyStorageChanged();
+}
+
+function removeStorage(key: string, shouldNotify = true): void {
+  memoryFallback.delete(key);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore
+  }
+  if (shouldNotify) notifyStorageChanged();
 }
 
 export function __resetRuleStorageForTest(): void {
@@ -36,6 +89,8 @@ export function __resetRuleStorageForTest(): void {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.removeItem(RULES_STORAGE_KEY);
       window.localStorage.removeItem(HISTORY_STORAGE_KEY);
+      window.localStorage.removeItem(ACTIVE_RULE_STORAGE_KEY);
+      window.localStorage.removeItem(REPORT_META_STORAGE_KEY);
     }
   } catch {
     // ignore
@@ -233,7 +288,7 @@ export function loadSavedRules(): SavedRule[] {
   const raw = readStorage(RULES_STORAGE_KEY);
   if (!raw) {
     const builtins = getBuiltinRules();
-    writeStorage(RULES_STORAGE_KEY, JSON.stringify(builtins));
+    writeStorage(RULES_STORAGE_KEY, JSON.stringify(builtins), false);
     return builtins;
   }
   try {
@@ -472,4 +527,150 @@ export function deleteRuleHistoryItem(id: string): RuleHistoryEntry[] {
 export function clearRuleHistory(): RuleHistoryEntry[] {
   saveRuleHistory([]);
   return [];
+}
+
+// ==================== 当前选中规则与 Word 报告抬头记忆 ====================
+
+export function normalizeReportMeta(partial?: Partial<ReportMeta> | null): ReportMeta {
+  return {
+    title:
+      typeof partial?.title === 'string' && partial.title.trim()
+        ? partial.title
+        : DEFAULT_REPORT_META.title,
+    organization: typeof partial?.organization === 'string' ? partial.organization : '',
+    author: typeof partial?.author === 'string' ? partial.author : '',
+    includeDateReverseTable:
+      typeof partial?.includeDateReverseTable === 'boolean'
+        ? partial.includeDateReverseTable
+        : DEFAULT_REPORT_META.includeDateReverseTable,
+    includeAllDetailTable:
+      typeof partial?.includeAllDetailTable === 'boolean'
+        ? partial.includeAllDetailTable
+        : DEFAULT_REPORT_META.includeAllDetailTable,
+  };
+}
+
+export function loadActiveRuleId(): string | null {
+  const raw = readStorage(ACTIVE_RULE_STORAGE_KEY);
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return trimmed || null;
+}
+
+export function saveActiveRuleId(id: string | null): void {
+  if (id && id.trim()) {
+    writeStorage(ACTIVE_RULE_STORAGE_KEY, id.trim());
+  } else {
+    removeStorage(ACTIVE_RULE_STORAGE_KEY);
+  }
+}
+
+export function loadReportMeta(): ReportMeta {
+  const raw = readStorage(REPORT_META_STORAGE_KEY);
+  if (!raw) return { ...DEFAULT_REPORT_META };
+  try {
+    const parsed = JSON.parse(raw);
+    return normalizeReportMeta(parsed);
+  } catch {
+    return { ...DEFAULT_REPORT_META };
+  }
+}
+
+export function saveReportMeta(meta: ReportMeta): void {
+  writeStorage(REPORT_META_STORAGE_KEY, JSON.stringify(normalizeReportMeta(meta)));
+}
+
+export function hasLocalPersistedData(): boolean {
+  return Boolean(
+    readStorage(RULES_STORAGE_KEY) ||
+      readStorage(HISTORY_STORAGE_KEY) ||
+      readStorage(ACTIVE_RULE_STORAGE_KEY) ||
+      readStorage(REPORT_META_STORAGE_KEY),
+  );
+}
+
+export function exportPersistedAppState(): PersistedAppState {
+  return {
+    version: 1,
+    updatedAt: formatNow(),
+    rules: loadSavedRules(),
+    history: loadRuleHistory(),
+    activeRuleId: loadActiveRuleId(),
+    reportMeta: loadReportMeta(),
+  };
+}
+
+function sanitizeRulesArray(input: unknown): SavedRule[] {
+  if (!Array.isArray(input)) return getBuiltinRules();
+  const list = input
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string' && typeof (item as Record<string, unknown>).name === 'string',
+    )
+    .map((item) => ({
+      id: String(item.id),
+      name: String(item.name),
+      description: typeof item.description === 'string' ? item.description : '',
+      isBuiltin: Boolean(item.isBuiltin),
+      config: normalizeRuleConfig(item.config as Partial<SavedRuleConfig>),
+      createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
+      updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : '',
+    }));
+  return list.length > 0 ? list : getBuiltinRules();
+}
+
+function sanitizeHistoryArray(input: unknown): RuleHistoryEntry[] {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string' && Boolean((item as Record<string, unknown>).config),
+    )
+    .slice(0, MAX_HISTORY_ITEMS)
+    .map((item) => ({
+      id: String(item.id),
+      ruleName: typeof item.ruleName === 'string' ? item.ruleName : '临时规则',
+      source: (item.source as RuleHistoryEntry['source']) || 'manual',
+      usedAt: typeof item.usedAt === 'string' ? item.usedAt : '',
+      startDate: typeof item.startDate === 'string' ? item.startDate : '',
+      endDate: typeof item.endDate === 'string' ? item.endDate : '',
+      summary: typeof item.summary === 'string' ? item.summary : '',
+      config: normalizeRuleConfig(item.config as Partial<SavedRuleConfig>),
+    }));
+}
+
+/**
+ * 将本地持久文件（Windows face-check-data.json / Android 私有文件）加载的状态写入前端缓存，
+ * 过程中静默不触发回写循环。
+ */
+export function applyPersistedAppState(rawPayload: unknown): PersistedAppState {
+  const obj = rawPayload && typeof rawPayload === 'object' ? (rawPayload as Record<string, unknown>) : {};
+  const rules = sanitizeRulesArray(obj.rules);
+  const history = sanitizeHistoryArray(obj.history);
+  const rawActiveId = typeof obj.activeRuleId === 'string' && obj.activeRuleId.trim() ? obj.activeRuleId.trim() : null;
+  const activeRuleId = rawActiveId && rules.some((r) => r.id === rawActiveId) ? rawActiveId : null;
+  const reportMeta = normalizeReportMeta(obj.reportMeta as Partial<ReportMeta> | undefined);
+
+  suppressChangeNotify = true;
+  try {
+    writeStorage(RULES_STORAGE_KEY, JSON.stringify(rules), false);
+    writeStorage(HISTORY_STORAGE_KEY, JSON.stringify(history), false);
+    if (activeRuleId) {
+      writeStorage(ACTIVE_RULE_STORAGE_KEY, activeRuleId, false);
+    } else {
+      removeStorage(ACTIVE_RULE_STORAGE_KEY, false);
+    }
+    writeStorage(REPORT_META_STORAGE_KEY, JSON.stringify(reportMeta), false);
+  } finally {
+    suppressChangeNotify = false;
+  }
+
+  return {
+    version: 1,
+    updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : formatNow(),
+    rules,
+    history,
+    activeRuleId,
+    reportMeta,
+  };
 }

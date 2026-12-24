@@ -34,10 +34,12 @@ import {
   deleteSavedRule,
   duplicateSavedRule,
   importRulesFromJson,
+  loadActiveRuleId,
   loadRuleHistory,
   loadSavedRules,
   recordRuleHistory,
   restoreBuiltinRules,
+  saveActiveRuleId,
   updateSavedRule,
 } from '../core/ruleStorage';
 import { buildPlainTextNotice, buildWordReport } from '../core/wordExporter';
@@ -59,6 +61,7 @@ interface CheckPanelProps {
   dataset: ParsedDataset;
   options: CheckOptions;
   meta: ReportMeta;
+  storageRevision?: number;
   onChangeOptions: (next: CheckOptions) => void;
   onChangeMeta: (next: ReportMeta) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
@@ -76,6 +79,7 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
   dataset,
   options,
   meta,
+  storageRevision = 0,
   onChangeOptions,
   onChangeMeta,
   onNotify,
@@ -93,16 +97,41 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
   const [ruleHistory, setRuleHistory] = useState<RuleHistoryEntry[]>(() => loadRuleHistory());
   const [activeRuleId, setActiveRuleId] = useState<string | null>(() => {
     const initRules = loadSavedRules();
+    const persistedId = loadActiveRuleId();
+    if (persistedId && initRules.some((r) => r.id === persistedId)) {
+      return persistedId;
+    }
     const matched = initRules.find((r) => r.config.mode === options.mode);
     return matched ? matched.id : null;
   });
   const [activeRuleLabel, setActiveRuleLabel] = useState<string>(() => {
     const initRules = loadSavedRules();
-    const matched = initRules.find((r) => r.config.mode === options.mode);
+    const persistedId = loadActiveRuleId();
+    const matched =
+      (persistedId ? initRules.find((r) => r.id === persistedId) : undefined) ||
+      initRules.find((r) => r.config.mode === options.mode);
     return matched ? matched.name : '默认核查规则';
   });
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [ruleModalTab, setRuleModalTab] = useState<RuleModalTab>('create');
+
+  // 当桌面本地 JSON / Android 私有文件异步加载完成后，刷新规则库、历史记录与高亮选中项
+  useEffect(() => {
+    if (storageRevision === 0) return;
+    const loadedRules = loadSavedRules();
+    const loadedHistory = loadRuleHistory();
+    const persistedId = loadActiveRuleId();
+    setSavedRules(loadedRules);
+    setRuleHistory(loadedHistory);
+    if (persistedId) {
+      const matched = loadedRules.find((r) => r.id === persistedId);
+      if (matched) {
+        setActiveRuleId(matched.id);
+        setActiveRuleLabel(matched.name);
+        setExtraText(matched.config.extraPersonNames.join('\n'));
+      }
+    }
+  }, [storageRevision]);
 
   useEffect(() => {
     setChannelSearch('');
@@ -132,6 +161,7 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
     setExtraText(nextOptions.extraPersonNames.join('\n'));
     setActiveRuleId(ruleId);
     setActiveRuleLabel(label);
+    saveActiveRuleId(ruleId);
     setRuleHistory(recordRuleHistory({ ruleName: label, source, options: nextOptions }));
   };
 
@@ -186,6 +216,7 @@ export const CheckPanel: React.FC<CheckPanelProps> = ({
     if (activeRuleId === id) {
       setActiveRuleId(null);
       setActiveRuleLabel('自定义当前设置');
+      saveActiveRuleId(null);
     }
     onNotify(`已删除规则${target ? `「${target.name}」` : ''}`, 'info');
   };

@@ -47,6 +47,7 @@ jobs:
         run: |
           mkdir -p release-assets
           cd desktop
+          go test -v ./...
           GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o ../release-assets/face-check-tool-win7-x64.exe .
           GOOS=windows GOARCH=386   CGO_ENABLED=0 go build -ldflags="-s -w" -o ../release-assets/face-check-tool-win7-x86.exe .
           ls -lh ../release-assets/

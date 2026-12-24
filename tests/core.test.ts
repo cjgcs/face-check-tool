@@ -10,6 +10,11 @@ import {
 import { buildSplitWorkbook } from '../src/core/excelExporter';
 import { groupRecordsByPerson, parseWorkbookInputs } from '../src/core/parser';
 import {
+  __resetPersistenceForTest,
+  hydratePersistentState,
+  persistStateNow,
+} from '../src/core/persistence';
+import {
   __resetRuleStorageForTest,
   addSavedRule,
   applyRuleConfigToOptions,
@@ -19,9 +24,13 @@ import {
   duplicateSavedRule,
   exportRulesToJson,
   importRulesFromJson,
+  loadActiveRuleId,
+  loadReportMeta,
   loadRuleHistory,
   loadSavedRules,
   recordRuleHistory,
+  saveActiveRuleId,
+  saveReportMeta,
   updateSavedRule,
 } from '../src/core/ruleStorage';
 import { buildPlainTextNotice, buildWordReport } from '../src/core/wordExporter';
@@ -458,5 +467,116 @@ describe('核心门禁数据清洗、拆分与核查引擎', () => {
     } finally {
       (globalThis as unknown as { FileReader: unknown }).FileReader = origFileReader;
     }
+  });
+
+  it('离线持久化：Windows 桌面本地 JSON 保存后，清空缓存模拟重启可完整恢复规则/历史/选中项/报告抬头', async () => {
+    __resetRuleStorageForTest();
+    __resetPersistenceForTest();
+
+    // 模拟 Go 本地服务内存中的 face-check-data.json
+    let diskJson: string | null = null;
+    const mockDesktopFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const method = (init?.method || 'GET').toUpperCase();
+      if (method === 'GET') {
+        const payload = {
+          ok: true,
+          storageMode: 'exe-dir',
+          dataPath: 'D:\\门禁工具\\face-check-data.json',
+          exists: diskJson !== null,
+          data: diskJson ? JSON.parse(diskJson) : undefined,
+        };
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+          json: async () => payload,
+        } as unknown as Response;
+      }
+      if (method === 'POST') {
+        diskJson = String(init?.body || '');
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+          json: async () => ({
+            ok: true,
+            storageMode: 'exe-dir',
+            dataPath: 'D:\\门禁工具\\face-check-data.json',
+            savedAt: '2026-12-24 08:30:00',
+          }),
+        } as unknown as Response;
+      }
+      throw new Error(`unexpected method ${method}`);
+    }) as unknown as typeof fetch;
+
+    // 第一次启动（磁盘文件尚不存在）
+    const boot1 = await hydratePersistentState({ fetchOverride: mockDesktopFetch });
+    expect(boot1.status.backend).toBe('desktop-file');
+    expect(boot1.status.locationLabel).toBe('D:\\门禁工具\\face-check-data.json');
+    expect(diskJson).not.toBeNull();
+
+    // 添加自定义规则、设为当前激活、修改报告抬头并记录历史
+    const { created } = addSavedRule(
+      '内网安保专用规则',
+      '每月1-20日至少15天',
+      {
+        ...createDefaultRuleConfig(),
+        mode: 'monthly',
+        monthlyDayStart: 1,
+        monthlyDayEnd: 20,
+        minMonthlyDays: 15,
+        selectedChannels: ['西门岗人脸进1_门禁通道_1'],
+      },
+    );
+    saveActiveRuleId(created.id);
+    saveReportMeta({
+      title: '内网安保刷脸月度核查',
+      organization: '保卫科',
+      author: '张科长',
+      includeDateReverseTable: true,
+      includeAllDetailTable: false,
+    });
+    recordRuleHistory({
+      ruleName: created.name,
+      source: 'create',
+      options: {
+        ...created.config,
+        startDate: '2026-12-01',
+        endDate: '2026-12-20',
+      },
+    });
+
+    // 立即落盘写入 face-check-data.json
+    const savedOk = await persistStateNow();
+    expect(savedOk).toBe(true);
+    expect(diskJson).toContain('内网安保专用规则');
+    expect(diskJson).toContain('保卫科');
+
+    // 彻底清空浏览器缓存，模拟重启软件（甚至换端口/换浏览器）
+    __resetRuleStorageForTest();
+    __resetPersistenceForTest();
+
+    // 重新启动并从本地 JSON 恢复
+    const boot2 = await hydratePersistentState({ fetchOverride: mockDesktopFetch });
+    expect(boot2.status.backend).toBe('desktop-file');
+    expect(loadSavedRules().some((r) => r.name === '内网安保专用规则')).toBe(true);
+    expect(loadActiveRuleId()).toBe(created.id);
+    expect(loadRuleHistory().length).toBe(1);
+    expect(loadReportMeta().organization).toBe('保卫科');
+    expect(loadReportMeta().author).toBe('张科长');
+    expect(loadReportMeta().includeAllDetailTable).toBe(false);
+
+    // 验证纯静态站点（返回 404 HTML）时安全回退为 browser-local
+    __resetPersistenceForTest();
+    const mockPagesFetch = (async () => ({
+      ok: false,
+      status: 404,
+      headers: { get: () => 'text/html' },
+      json: async () => {
+        throw new Error('not json');
+      },
+    })) as unknown as typeof fetch;
+    const bootWeb = await hydratePersistentState({ fetchOverride: mockPagesFetch });
+    expect(bootWeb.status.backend).toBe('browser-local');
   });
 });

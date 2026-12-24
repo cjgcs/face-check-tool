@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { FileCheck2, Lock, ScanFace, Table2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FileCheck2, HardDrive, Lock, ScanFace, Table2 } from 'lucide-react';
 import { CheckPanel } from './components/CheckPanel';
 import { FileUploader } from './components/FileUploader';
 import { PersonDetailModal } from './components/PersonDetailModal';
@@ -9,6 +9,19 @@ import {
   parseWorkbookInputs,
   rebuildDatasetWithMapping,
 } from './core/parser';
+import {
+  getStorageStatus,
+  hydratePersistentState,
+  subscribeStorageStatus,
+  type StorageStatusInfo,
+} from './core/persistence';
+import {
+  applyRuleConfigToOptions,
+  loadActiveRuleId,
+  loadReportMeta,
+  loadSavedRules,
+  saveReportMeta,
+} from './core/ruleStorage';
 import { readBlobAsArrayBuffer } from './utils/fileRead';
 import type {
   CheckOptions,
@@ -30,7 +43,7 @@ function createDefaultSplitOptions(minDate = '', maxDate = ''): SplitOptions {
 }
 
 function createDefaultCheckOptions(minDate = '', maxDate = ''): CheckOptions {
-  return {
+  const base: CheckOptions = {
     startDate: minDate,
     endDate: maxDate,
     mode: 'daily',
@@ -52,6 +65,14 @@ function createDefaultCheckOptions(minDate = '', maxDate = ''): CheckOptions {
     excludedPersonKeys: [],
     extraPersonNames: [],
   };
+  const savedActiveId = loadActiveRuleId();
+  if (savedActiveId) {
+    const matched = loadSavedRules().find((r) => r.id === savedActiveId);
+    if (matched) {
+      return applyRuleConfigToOptions(base, matched.config);
+    }
+  }
+  return base;
 }
 
 export const App: React.FC = () => {
@@ -61,13 +82,34 @@ export const App: React.FC = () => {
 
   const [splitOptions, setSplitOptions] = useState<SplitOptions>(() => createDefaultSplitOptions());
   const [checkOptions, setCheckOptions] = useState<CheckOptions>(() => createDefaultCheckOptions());
-  const [reportMeta, setReportMeta] = useState<ReportMeta>({
-    title: '门禁刷脸数据核查报告',
-    organization: '',
-    author: '',
-    includeDateReverseTable: true,
-    includeAllDetailTable: true,
-  });
+  const [reportMeta, setReportMeta] = useState<ReportMeta>(() => loadReportMeta());
+  const [storageRevision, setStorageRevision] = useState(0);
+  const [storageStatus, setStorageStatus] = useState<StorageStatusInfo>(() => getStorageStatus());
+
+  useEffect(() => {
+    const unsub = subscribeStorageStatus(setStorageStatus);
+    let cancelled = false;
+    void hydratePersistentState().then(({ state }) => {
+      if (cancelled) return;
+      setReportMeta(state.reportMeta);
+      if (state.activeRuleId) {
+        const matched = state.rules.find((r) => r.id === state.activeRuleId);
+        if (matched) {
+          setCheckOptions((prev) => applyRuleConfigToOptions(prev, matched.config));
+        }
+      }
+      setStorageRevision((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, []);
+
+  const handleChangeReportMeta = (next: ReportMeta) => {
+    setReportMeta(next);
+    saveReportMeta(next);
+  };
 
   const [inspectGroup, setInspectGroup] = useState<PersonGroup | null>(null);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' | 'info' } | null>(
@@ -220,8 +262,9 @@ export const App: React.FC = () => {
                 dataset={dataset}
                 options={checkOptions}
                 meta={reportMeta}
+                storageRevision={storageRevision}
                 onChangeOptions={setCheckOptions}
-                onChangeMeta={setReportMeta}
+                onChangeMeta={handleChangeReportMeta}
                 onNotify={showNotify}
               />
             )}
@@ -230,7 +273,30 @@ export const App: React.FC = () => {
       </main>
 
       <footer className="app-footer">
-        刷脸门禁数据清洗与核查工具 v1.0.3 ｜ 兼容 Windows 7+ &amp; Android 10+ ｜ 100% 本地离线引擎
+        <div>
+          刷脸门禁数据清洗与核查工具 v1.0.4 ｜ 兼容 Windows 7+ &amp; Android 10+ ｜ 100% 本地离线引擎
+        </div>
+        <div className={`storage-status-bar status-${storageStatus.syncStatus}`}>
+          <HardDrive size={12} />
+          <span>
+            {storageStatus.backend === 'desktop-file'
+              ? `规则持久化文件：${storageStatus.locationLabel}`
+              : storageStatus.backend === 'android-file'
+                ? `规则持久化位置：${storageStatus.locationLabel}`
+                : '存储模式：浏览器本地存储（可在规则中心导出 JSON 备份）'}
+          </span>
+          <span className="storage-status-pill">
+            {storageStatus.syncStatus === 'loading'
+              ? '读取中...'
+              : storageStatus.syncStatus === 'saving'
+                ? '正在保存...'
+                : storageStatus.syncStatus === 'error'
+                  ? storageStatus.errorMessage || '保存异常'
+                  : storageStatus.lastSavedAt
+                    ? `已自动保存 ${storageStatus.lastSavedAt}`
+                    : '已自动保存'}
+          </span>
+        </div>
       </footer>
 
       <PersonDetailModal group={inspectGroup} onClose={() => setInspectGroup(null)} />
